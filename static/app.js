@@ -344,6 +344,11 @@
       field("Music cue", scene.music_cue, { key: "music_cue", maxLength: 400 }),
     );
     card.append(sceneGrid);
+    card.append(node(
+      "p",
+      "field-hint",
+      "One motion cue per line. Example: Mira | wave | 0 | during | 1.5 | 2 | ease_out | 1.2. Leave both timing columns blank to follow dialogue timing.",
+    ));
     const environmentSummary = (scene.environment_elements || [])
       .map((element) => `${element.label} · ${element.action}`)
       .join("  |  ");
