@@ -618,6 +618,21 @@ function StickWorld({ scene, sceneIndex, palette, time, duration, audioCues }) {
   );
 }
 
+class ImportedModelErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false };
+  }
+
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+
+  render() {
+    return this.state.hasError ? this.props.fallback : this.props.children;
+  }
+}
+
 function ImportedCharacter3D({ modelFile, position, rotation, time, motionAction }) {
   const gltf = useLoader(GLTFLoader, staticFile(modelFile));
   const model = React.useMemo(() => cloneSkeleton(gltf.scene), [gltf.scene]);
@@ -735,16 +750,30 @@ function Character3D({
       : 0;
 
   if (modelFile) {
+    const proceduralFallback = (
+      <Character3D
+        name={name}
+        index={index}
+        count={count}
+        time={time}
+        color={color}
+        motion={motion}
+        speaking={speaking}
+        mouthStrength={mouthStrength}
+      />
+    );
     return (
-      <React.Suspense fallback={null}>
-        <ImportedCharacter3D
-          modelFile={modelFile}
-          position={[x + travel, -2.05 + jump, 0]}
-          rotation={[0, 0, bodyTilt]}
-          time={time}
-          motionAction={action}
-        />
-      </React.Suspense>
+      <ImportedModelErrorBoundary key={modelFile} fallback={proceduralFallback}>
+        <React.Suspense fallback={proceduralFallback}>
+          <ImportedCharacter3D
+            modelFile={modelFile}
+            position={[x + travel, -2.05 + jump, 0]}
+            rotation={[0, 0, bodyTilt]}
+            time={time}
+            motionAction={action}
+          />
+        </React.Suspense>
+      </ImportedModelErrorBoundary>
     );
   }
 
