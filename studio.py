@@ -2649,6 +2649,47 @@ class RequestHandler(BaseHTTPRequestHandler):
             ):
                 self._upload_reference_video(reference_segments[2])
                 return
+            if (
+                len(reference_segments) == 4
+                and reference_segments[:2] == ["api", "projects"]
+                and reference_segments[3] == "voice-preview"
+            ):
+                preview_payload = _read_json_body(self)
+                if not isinstance(preview_payload, dict):
+                    raise ValueError("Voice preview settings are invalid.")
+                project = get_project(reference_segments[2])
+                if not project:
+                    self._error(404, "Project not found.")
+                    return
+                speaker_name = preview_payload.get("character")
+                if not isinstance(speaker_name, str) or not speaker_name.strip() or len(speaker_name) > 80:
+                    raise ValueError("Choose a valid character for the voice preview.")
+                text_value = preview_payload.get("text")
+                if not isinstance(text_value, str) or not text_value.strip() or len(text_value) > 2500:
+                    raise ValueError("Voice preview text must contain 1 to 2,500 characters.")
+                speaker_id = preview_payload.get("speaker_id", "")
+                if not isinstance(speaker_id, str) or len(speaker_id) > 80:
+                    raise ValueError("Sarvam speaker ID must be 80 characters or fewer.")
+                speaker_id = speaker_id.strip()
+                if speaker_id and not re.fullmatch(r"[A-Za-z0-9_.-]+", speaker_id):
+                    raise ValueError("Sarvam speaker ID contains unsupported characters.")
+                voice_settings = _normalize_sarvam_voice_settings(
+                    preview_payload.get("voice_settings")
+                )
+                audio_data, _duration = _sarvam_dialogue_audio(
+                    text_value.strip(),
+                    project["language_code"],
+                    speaker_id or None,
+                    voice_settings,
+                )
+                self.send_response(200)
+                self.send_header("Content-Type", "audio/wav")
+                self.send_header("Content-Length", str(len(audio_data)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Disposition", 'inline; filename="voice-preview.wav"')
+                self.end_headers()
+                self.wfile.write(audio_data)
+                return
             upload_segments = [unquote(part) for part in path.strip("/").split("/")]
             if (
                 len(upload_segments) == 6
