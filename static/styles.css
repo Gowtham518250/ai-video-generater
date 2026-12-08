@@ -486,3 +486,17 @@ button.timeline-segment:hover { border-color: var(--accent); color: var(--text);
   .timeline-track { grid-template-columns: 1fr; gap: 5px; }
   .timeline-lane { min-width: 360px; }
 }
+
+
+/* Per-character Sarvam voice controls */
+.voice-profile-row { display: grid; gap: 8px; }
+.voice-profile-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.voice-profile-header strong { font-size: 11px; }
+.voice-setting-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 7px; }
+.voice-setting-field { display: grid; gap: 5px; min-width: 0; }
+.voice-setting-field .field-hint { font-size: 8px; }
+.voice-setting-field .text-input { min-width: 0; height: 32px; padding: 0 6px; font-size: 10px; }
+.voice-preview-button { white-space: nowrap; min-width: 82px; }
+@media (max-width: 760px) {
+  .voice-setting-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
