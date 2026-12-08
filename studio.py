@@ -2736,6 +2736,71 @@ class RequestHandler(BaseHTTPRequestHandler):
                 LOGGER.exception("Background music upload failed for project %s.", project_id)
                 self._error(500, str(exc) if isinstance(exc, StudioError) else "Background music could not be saved.")
 
+    def _upload_scene_audio(self, project_id: str, scene_index: int) -> None:
+        project = get_project(project_id)
+        if not project:
+            self._error(404, "Project not found.")
+            return
+        scenes = project.get("script", {}).get("scenes", [])
+        if not 0 <= scene_index < len(scenes):
+            self._error(404, "Scene does not exist.")
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            self._error(400, "Invalid scene audio upload size.")
+            return
+        if length < 12 or length > 40 * 1024 * 1024:
+            self._error(413, "Scene audio must be between 12 bytes and 40 MB.")
+            return
+        content_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+        if content_type not in {"audio/mpeg", "audio/mp3", "audio/wav", "audio/x-wav", "application/octet-stream"}:
+            self._error(415, "Upload an MP3 or WAV sound-effect/ambience clip.")
+            return
+        relative_folder = "studio-scene-audio/" + project_id
+        public_root = (RENDERER_DIR / "public").resolve()
+        folder = (public_root / relative_folder).resolve()
+        if not folder.is_relative_to(public_root):
+            self._error(400, "Invalid scene audio destination.")
+            return
+        folder.mkdir(parents=True, exist_ok=True)
+        temporary = folder / (uuid.uuid4().hex + ".upload")
+        remaining = length
+        header = bytearray()
+        try:
+            with temporary.open("wb") as output:
+                while remaining:
+                    chunk = self.rfile.read(min(1024 * 1024, remaining))
+                    if not chunk:
+                        raise ValueError("Scene audio upload ended before all bytes were received.")
+                    if len(header) < 12:
+                        header.extend(chunk[: 12 - len(header)])
+                    output.write(chunk)
+                    remaining -= len(chunk)
+            is_wav = len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"WAVE"
+            is_mp3 = len(header) >= 3 and (
+                header[:3] == b"ID3" or (header[0] == 0xFF and (header[1] & 0xE0) == 0xE0)
+            )
+            if not (is_wav or is_mp3):
+                raise ValueError("The uploaded file is not a supported MP3 or WAV.")
+            extension = "wav" if is_wav else "mp3"
+            asset_id = uuid.uuid4().hex
+            filename = f"scene_{scene_index + 1}_{asset_id}.{extension}"
+            destination = folder / filename
+            temporary.replace(destination)
+            scenes[scene_index]["source_audio"] = relative_folder + "/" + filename
+            scenes[scene_index]["source_audio_volume"] = 0.7
+            scenes[scene_index]["source_audio_offset_seconds"] = 0.0
+            _update_project_script(project_id, project["script"])
+            self._json(200, get_project(project_id))
+        except (OSError, ValueError, sqlite3.Error, StudioError) as exc:
+            temporary.unlink(missing_ok=True)
+            if isinstance(exc, ValueError):
+                self._error(400, str(exc))
+            else:
+                LOGGER.exception("Scene audio upload failed for project %s scene %s.", project_id, scene_index)
+                self._error(500, str(exc) if isinstance(exc, StudioError) else "Scene audio could not be saved.")
+
     def do_POST(self) -> None:
         if not self._authorized():
             return
@@ -2756,6 +2821,19 @@ class RequestHandler(BaseHTTPRequestHandler):
                 and reference_segments[3] == "reference"
             ):
                 self._upload_reference_video(reference_segments[2])
+                return
+            if (
+                len(reference_segments) == 6
+                and reference_segments[:2] == ["api", "projects"]
+                and reference_segments[3] == "scenes"
+                and reference_segments[5] == "audio"
+            ):
+                try:
+                    scene_audio_index = int(reference_segments[4])
+                except ValueError:
+                    self._error(400, "Scene number is invalid.")
+                    return
+                self._upload_scene_audio(reference_segments[2], scene_audio_index)
                 return
             if (
                 len(reference_segments) == 4
