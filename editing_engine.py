@@ -217,11 +217,20 @@ def build_editing_plan(
                 motion, zoom = "slow_push_in", min(1.12, max(1.05, zoom))
             elif camera_bias == "dynamic" and emotion in {"emotional", "suspense"}:
                 motion, zoom = "push_in", min(1.18, max(1.08, zoom))
+            if profile.get("effect_density") == "low" and emotion == "neutral":
+                motion, zoom = "static", 1.0
+            elif profile.get("effect_density") == "high" and emotion in {"emotional", "suspense"}:
+                motion, zoom = "push_in", min(1.16, max(1.08, zoom))
         if transition_preference == "auto" and index > 0 and emotion != "action":
             if transition_bias == "cut":
                 transition = "cut"
             elif transition_bias == "fade":
                 transition = "fade"
+            elif transition_bias == "mixed":
+                if profile.get("pacing") == "fast":
+                    transition = "cut"
+                elif profile.get("pacing") == "slow":
+                    transition = "fade"
         focus = "object" if shot == "insert" else "environment" if shot == "wide" else "character"
         rationale = {
             "comedic": "Use a reaction-focused close shot to land the comic beat.",
