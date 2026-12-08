@@ -593,8 +593,11 @@ def validate_script(script: object, language_code: str) -> dict:
         if not isinstance(speaker_id, str) or len(speaker_id.strip()) > 80:
             raise StudioError("Sarvam speaker IDs must be text of at most 80 characters.")
         speaker_id = speaker_id.strip()
-        if speaker_id and not re.fullmatch(r"[A-Za-z0-9_.-]+", speaker_id):
-            raise StudioError("Sarvam speaker IDs may contain letters, numbers, dots, underscores and hyphens only.")
+        if speaker_id and (
+            not speaker_id.islower()
+            or not re.fullmatch(r"[a-z0-9_.-]+", speaker_id)
+        ):
+            raise StudioError("Sarvam speaker IDs must be lowercase and may contain letters, numbers, dots, underscores and hyphens only.")
         if speaker_id:
             voice_profiles[character_name.strip()] = speaker_id
 
@@ -1887,6 +1890,17 @@ def _sarvam_settings(language_code: str, speaker_override: str | None = None) ->
         raise StudioError(
             "No default Sarvam speaker is available for this language. "
             "Set SARVAM_TTS_SPEAKER to a supported voice."
+        )
+    if not speaker.islower() or not re.fullmatch(r"[a-z0-9_.-]+", speaker):
+        raise StudioError("Sarvam speaker IDs are lowercase and case-sensitive.")
+    if model == "bulbul:v4-flash" and "_" not in speaker:
+        raise StudioError(
+            "Bulbul v4 Flash requires a persona speaker ID such as simran_en_customer; "
+            "short names such as shubh belong to bulbul:v3."
+        )
+    if model == "bulbul:v3" and "_" in speaker:
+        raise StudioError(
+            "Bulbul v3 uses short speaker IDs such as shubh; persona IDs belong to bulbul:v4-flash."
         )
     return api_key, model, sarvam_language, speaker
 
@@ -3280,8 +3294,11 @@ def _validate_glb_file(path: Path, expected_size: int) -> dict:
                 if not isinstance(speaker_id, str) or len(speaker_id) > 80:
                     raise ValueError("Sarvam speaker ID must be 80 characters or fewer.")
                 speaker_id = speaker_id.strip()
-                if speaker_id and not re.fullmatch(r"[A-Za-z0-9_.-]+", speaker_id):
-                    raise ValueError("Sarvam speaker ID contains unsupported characters.")
+                if speaker_id and (
+                    not speaker_id.islower()
+                    or not re.fullmatch(r"[a-z0-9_.-]+", speaker_id)
+                ):
+                    raise ValueError("Sarvam speaker IDs must be lowercase and contain only letters, numbers, dots, underscores and hyphens.")
                 voice_settings = _normalize_sarvam_voice_settings(
                     preview_payload.get("voice_settings")
                 )
