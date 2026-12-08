@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import array
 import base64
 import hashlib
 import io
@@ -1666,6 +1667,39 @@ def _wav_duration(audio_data: bytes) -> float:
     return duration
 
 
+def _wav_mouth_envelope(audio_data: bytes, window_seconds: float = 0.06) -> list[float]:
+    """Create a compact RMS envelope for approximate audio-energy lip movement."""
+    try:
+        with wave.open(io.BytesIO(audio_data), "rb") as audio_file:
+            if audio_file.getsampwidth() != 2:
+                return []
+            channels = max(1, audio_file.getnchannels())
+            sample_rate = audio_file.getframerate()
+            window_frames = max(1, int(sample_rate * window_seconds))
+            envelope = []
+            while True:
+                chunk = audio_file.readframes(window_frames)
+                if not chunk:
+                    break
+                samples = array.array("h")
+                samples.frombytes(chunk)
+                if not samples:
+                    continue
+                if not array.array("h").itemsize == 2:
+                    return []
+                frame_count = len(samples) // channels
+                if frame_count <= 0:
+                    continue
+                usable = samples[: frame_count * channels]
+                square_mean = sum(sample * sample for sample in usable) / len(usable)
+                rms = math.sqrt(square_mean) / 32768.0
+                # Scale gently for visible mouth motion while keeping quiet pauses closed.
+                envelope.append(round(min(1.0, rms * 3.0), 3))
+            return envelope
+    except (wave.Error, EOFError, ZeroDivisionError, ValueError, OverflowError):
+        return []
+
+
 def _normalize_sarvam_voice_settings(settings: object = None) -> dict:
     defaults = {"pace": 1.0, "pitch": 0.0, "loudness": 1.0, "temperature": 0.6}
     ranges = {
@@ -1857,8 +1891,11 @@ def _prepare_speech_audio(
                     "dialogue_index": line_index,
                     "speaker": line["speaker"],
                     "text": line["text"],
+                    "emotion": line.get("emotion", "neutral"),
                     "audio_file": f"studio-audio/{render_id}/{filename}",
                     "duration_seconds": round(duration, 3),
+                    "mouth_envelope": _wav_mouth_envelope(audio_data),
+                    "envelope_interval_seconds": 0.06,
                 }
             )
             total_dialogue_words += len(line["text"].split())
@@ -1976,6 +2013,16 @@ def _run_render(render_id: str) -> None:
         )
         if prepared_audio_dir is None:
             public_audio_dir = None
+        # TTS may extend scene durations. Rebuild the frame plan after audio sizing
+        # so the displayed/compiled timeline matches the actual spoken audio.
+        props["editing_plan"] = build_editing_plan(
+            props["scenes"],
+            fps=30,
+            style="cinematic_documentary",
+            reference_profile=project.get("script", {}).get("reference_profile"),
+        )
+        for scene_index, scene in enumerate(props["scenes"]):
+            scene["editing"] = props["editing_plan"]["scenes"][scene_index]
         props_path.write_text(json.dumps(props, ensure_ascii=False), encoding="utf-8")
         node = shutil.which("node")
         if not node:
