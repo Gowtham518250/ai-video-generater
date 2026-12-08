@@ -792,6 +792,17 @@ def validate_script(script: object, language_code: str) -> dict:
                 **({"source_audio": source_audio} if source_audio else {}),
             }
         )
+    available_characters = {
+        str(name).casefold()
+        for scene in clean_scenes
+        for name in scene["characters"]
+    }
+    for character_name in character_models:
+        if character_name.casefold() not in available_characters:
+            raise StudioError(
+                f"Character model assignment references '{character_name}', which is not used in this screenplay."
+            )
+
     estimated = script.get("estimated_duration_seconds")
     if isinstance(estimated, bool) or not isinstance(estimated, (int, float)) or estimated <= 0:
         raise StudioError("Generated script needs a positive estimated duration.")
