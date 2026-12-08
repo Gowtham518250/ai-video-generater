@@ -403,6 +403,38 @@
     }
   }
 
+  async function uploadBackgroundMusic() {
+    const input = $("#background-music");
+    const file = input.files?.[0];
+    if (!file || !state.project) throw new Error("Choose an MP3 or WAV background track first.");
+    if (file.size > 40 * 1024 * 1024) throw new Error("Background music must be 40 MB or smaller.");
+    const button = $("#upload-background-music");
+    button.disabled = true;
+    try {
+      const response = await fetch(
+        `/api/projects/${encodeURIComponent(state.project.id)}/music`,
+        {
+          method: "POST",
+          headers: {
+            "X-Local-App-Token": token,
+            "Content-Type": file.type || "application/octet-stream",
+          },
+          body: file,
+        },
+      );
+      let result;
+      try { result = await response.json(); }
+      catch { throw new Error("The local server returned an invalid audio upload response."); }
+      if (!response.ok) throw new Error(result.error || `Upload failed (${response.status}).`);
+      renderProject(result);
+      showEditorMessage("Background music added. The track will be mixed under dialogue.", "success");
+      showToast(`Added ${file.name}`);
+    } finally {
+      button.disabled = false;
+      input.value = "";
+    }
+  }
+
   async function uploadReferenceVideo() {
     const input = $("#reference-video");
     const file = input.files?.[0];
@@ -463,6 +495,12 @@
     renderVoiceProfiles(project);
     renderEditingPlan(project);
     renderReferenceAnalysis(project);
+    const musicStatus = $("#background-music-status");
+    if (musicStatus) {
+      musicStatus.textContent = project.script.background_music
+        ? "A background music track is attached to this project."
+        : "No background music track attached.";
+    }
     refreshProjectRenders(project.id);
   }
 
@@ -843,6 +881,13 @@
     $("#scene-list").addEventListener("change", async (event) => {
       const input = event.target.closest("[data-upload-scene-clip]");
       if (input) await uploadSceneClip(input);
+    });
+    $("#upload-background-music").addEventListener("click", async () => {
+      try {
+        await uploadBackgroundMusic();
+      } catch (error) {
+        showEditorMessage(error.message, "error");
+      }
     });
     $("#analyze-reference").addEventListener("click", async () => {
       try {
