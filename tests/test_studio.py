@@ -552,6 +552,28 @@ class SpeechAudioTests(unittest.TestCase):
         with self.assertRaisesRegex(studio.StudioError, "pace"):
             studio._normalize_sarvam_voice_settings({"pace": 2.1})
 
+    def test_sarvam_current_language_and_default_speaker_mappings(self):
+        expected = {
+            "gu": ("gu-IN", "pooja_gu_conversational"),
+            "ml": ("ml-IN", "shubh_enhi_ads"),
+            "od": ("od-IN", "shubh_enhi_ads"),
+            "pa": ("pa-IN", "harpreet_pa_narration"),
+        }
+        with patch.object(
+            studio,
+            "_configuration",
+            return_value={
+                "SARVAM_API_KEY": "test-key",
+                "SARVAM_TTS_MODEL": "bulbul:v4-flash",
+            },
+        ):
+            for language_code, (language_name, speaker_name) in expected.items():
+                with self.subTest(language=language_code):
+                    _api_key, model, mapped_language, speaker = studio._sarvam_settings(language_code)
+                    self.assertEqual(model, "bulbul:v4-flash")
+                    self.assertEqual(mapped_language, language_name)
+                    self.assertEqual(speaker, speaker_name)
+
     def test_sarvam_configuration_errors_are_explicit(self):
         with patch.object(studio, "_configuration", return_value={}):
             with self.assertRaisesRegex(studio.StudioError, "SARVAM_API_KEY"):
