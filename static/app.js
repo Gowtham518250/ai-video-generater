@@ -551,7 +551,7 @@
       input.type = "text";
       input.maxLength = 80;
       input.value = profiles[speaker] || "";
-      input.placeholder = "Leave blank to use the language default";
+      input.placeholder = "Lowercase speaker ID for the configured Bulbul model; blank uses the language default";
       input.dataset.voiceSpeaker = speaker;
       row.append(header, label, input);
       const settings = allSettings[speaker] || {};
