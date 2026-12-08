@@ -29,6 +29,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, unquote, urlsplit
 from urllib.request import Request, urlopen
 
+from editing_engine import build_editing_plan, validate_editing_plan
+
 
 APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = APP_DIR / "static"
@@ -43,6 +45,7 @@ SARVAM_API_ROOT = "https://api.sarvam.ai"
 DEFAULT_MODEL = "qwen/qwen3.8-27b"
 DEFAULT_SARVAM_MODEL = "bulbul:v4-flash"
 MAX_BODY_BYTES = 1_000_000
+MAX_SCENE_CLIP_BYTES = 200 * 1024 * 1024
 MAX_INPUT_CHARS = 30_000
 MAX_SCENES = 160
 LOGGER = logging.getLogger("ai_video_studio")
@@ -411,6 +414,21 @@ def validate_script(script: object, language_code: str) -> dict:
     if not isinstance(scenes, list) or not 1 <= len(scenes) <= MAX_SCENES:
         raise StudioError(f"Generated script must contain 1 to {MAX_SCENES} scenes.")
 
+    raw_voice_profiles = script.get("voice_profiles", {})
+    if not isinstance(raw_voice_profiles, dict) or len(raw_voice_profiles) > 30:
+        raise StudioError("Voice profiles must be an object with at most 30 characters.")
+    voice_profiles = {}
+    for character_name, speaker_id in raw_voice_profiles.items():
+        if not isinstance(character_name, str) or not character_name.strip() or len(character_name.strip()) > 80:
+            raise StudioError("Voice profile character names must be 1 to 80 characters.")
+        if not isinstance(speaker_id, str) or len(speaker_id.strip()) > 80:
+            raise StudioError("Sarvam speaker IDs must be text of at most 80 characters.")
+        speaker_id = speaker_id.strip()
+        if speaker_id and not re.fullmatch(r"[A-Za-z0-9_.-]+", speaker_id):
+            raise StudioError("Sarvam speaker IDs may contain letters, numbers, dots, underscores and hyphens only.")
+        if speaker_id:
+            voice_profiles[character_name.strip()] = speaker_id
+
     clean_scenes = []
     for index, scene in enumerate(scenes):
         if not isinstance(scene, dict):
@@ -552,6 +570,13 @@ def validate_script(script: object, language_code: str) -> dict:
                     "position": position,
                 }
             )
+        source_video = scene.get("source_video")
+        if source_video is not None:
+            if not isinstance(source_video, str) or not re.fullmatch(
+                r"studio-clips/[a-f0-9]{32}/scene_[1-9][0-9]*\\.mp4", source_video
+            ):
+                raise StudioError(f"Scene {index + 1} has an invalid imported video asset path.")
+
         clean_scenes.append(
             {
                 "id": str(scene.get("id") or f"scene_{index + 1}")[:80],
@@ -568,6 +593,7 @@ def validate_script(script: object, language_code: str) -> dict:
                 "sound_effects": clean_sound_effects,
                 "music_cue": _required_text(scene.get("music_cue", "None"), f"scene {index + 1} music cue", 400),
                 "duration_seconds": round(float(duration), 2),
+                **({"source_video": source_video} if source_video else {}),
             }
         )
     estimated = script.get("estimated_duration_seconds")
@@ -578,6 +604,7 @@ def validate_script(script: object, language_code: str) -> dict:
         "language_code": language_code,
         "estimated_duration_seconds": round(float(estimated), 2),
         "scenes": clean_scenes,
+        "voice_profiles": voice_profiles,
     }
 
 
@@ -1139,6 +1166,9 @@ def get_project(project_id: str) -> dict | None:
 
 def _save_project(payload: dict, result: dict, project_id: str | None = None) -> str:
     project_id = project_id or uuid.uuid4().hex
+    result["script"]["editing_plan"] = build_editing_plan(
+        result["script"]["scenes"], fps=30, style="cinematic_documentary"
+    )
     now = _utc_now()
     title = result["script"]["title"]
     with _connect() as connection:
@@ -1188,6 +1218,9 @@ def _save_project(payload: dict, result: dict, project_id: str | None = None) ->
 
 
 def _update_project_script(project_id: str, script: dict, status: str = "script_ready") -> None:
+    script["editing_plan"] = build_editing_plan(
+        script["scenes"], fps=30, style="cinematic_documentary"
+    )
     with _connect() as connection:
         cursor = connection.execute(
             "UPDATE projects SET title=?, script_json=?, status=?, updated_at=? WHERE id=?",
@@ -1320,15 +1353,31 @@ def _render_props(project: dict) -> dict:
     scenes = script.get("scenes") if isinstance(script, dict) else None
     if not isinstance(scenes, list) or not scenes:
         raise ValueError("The project script has no renderable scenes.")
+    plan = validate_editing_plan(
+        script.get("editing_plan") or build_editing_plan(scenes, fps=30),
+        len(scenes),
+        fps=30,
+    )
+    render_scenes = []
+    public_root = (RENDERER_DIR / "public").resolve()
+    for index, scene in enumerate(scenes):
+        item = dict(scene)
+        item["editing"] = plan["scenes"][index]
+        if item.get("source_video"):
+            clip_path = (public_root / item["source_video"]).resolve()
+            if not clip_path.is_relative_to(public_root) or not clip_path.is_file():
+                raise StudioError(f"Imported video for scene {index + 1} is missing. Re-upload it.")
+        render_scenes.append(item)
     return {
         "title": _required_text(script.get("title"), "script title", 180),
         "language_name": project.get("language_name") or "English",
         "animation_style": animation_style,
-        "scenes": scenes,
+        "scenes": render_scenes,
+        "editing_plan": plan,
     }
 
 
-def _sarvam_settings(language_code: str) -> tuple[str, str, str, str]:
+def _sarvam_settings(language_code: str, speaker_override: str | None = None) -> tuple[str, str, str, str]:
     configuration = _configuration()
     api_key = configuration.get("SARVAM_API_KEY", "").strip()
     if not api_key:
@@ -1350,7 +1399,7 @@ def _sarvam_settings(language_code: str) -> tuple[str, str, str, str]:
         if model == "bulbul:v4-flash"
         else "shubh"
     )
-    speaker = configuration.get("SARVAM_TTS_SPEAKER", "").strip() or default_speaker
+    speaker = (speaker_override or "").strip() or configuration.get("SARVAM_TTS_SPEAKER", "").strip() or default_speaker
     if not speaker:
         raise StudioError(
             "No default Sarvam speaker is available for this language. "
@@ -1371,8 +1420,10 @@ def _wav_duration(audio_data: bytes) -> float:
     return duration
 
 
-def _sarvam_dialogue_audio(text: str, language_code: str) -> tuple[bytes, float]:
-    api_key, model, sarvam_language, speaker = _sarvam_settings(language_code)
+def _sarvam_dialogue_audio(
+    text: str, language_code: str, speaker_override: str | None = None
+) -> tuple[bytes, float]:
+    api_key, model, sarvam_language, speaker = _sarvam_settings(language_code, speaker_override)
     cache_key = hashlib.sha256(
         "\0".join((model, sarvam_language, speaker, text)).encode("utf-8")
     ).hexdigest()
@@ -1498,9 +1549,17 @@ def _prepare_speech_audio(
     for scene_index, scene in enumerate(props["scenes"]):
         prepared_lines = []
         for line_index, line in enumerate(scene.get("dialogue", [])):
+            voice_profiles = project.get("script", {}).get("voice_profiles", {})
+            voice_map = {
+                str(name).casefold(): value
+                for name, value in voice_profiles.items()
+                if isinstance(name, str) and isinstance(value, str)
+            } if isinstance(voice_profiles, dict) else {}
+            speaker_override = voice_map.get(str(line["speaker"]).casefold())
             audio_data, duration = _sarvam_dialogue_audio(
                 line["text"],
                 project["language_code"],
+                speaker_override,
             )
             filename = f"scene_{scene_index + 1}_line_{line_index + 1}.wav"
             public_audio_dir.mkdir(parents=True, exist_ok=True)
@@ -1554,9 +1613,11 @@ def _prepare_speech_audio(
                 max(0.5, narration_target_duration),
                 words_per_second,
             )
+            narrator_speaker = voice_map.get("narrator") if isinstance(voice_map, dict) else None
             audio_data, narration_duration = _sarvam_dialogue_audio(
                 narration_text,
                 project["language_code"],
+                narrator_speaker,
             )
             filename = f"scene_{scene_index + 1}_narration.wav"
             audio_root.mkdir(parents=True, exist_ok=True)
@@ -2085,11 +2146,81 @@ class RequestHandler(BaseHTTPRequestHandler):
             return
         self._error(404, "Not found.")
 
+    def _upload_scene_clip(self, project_id: str, scene_index: int) -> None:
+        project = get_project(project_id)
+        if not project:
+            self._error(404, "Project not found.")
+            return
+        scenes = project.get("script", {}).get("scenes", [])
+        if not 0 <= scene_index < len(scenes):
+            self._error(404, "Scene does not exist.")
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            self._error(400, "Invalid video upload size.")
+            return
+        if length < 12 or length > MAX_SCENE_CLIP_BYTES:
+            self._error(413, "Scene video must be an MP4 between 12 bytes and 200 MB.")
+            return
+        content_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+        if content_type not in {"video/mp4", "application/octet-stream"}:
+            self._error(415, "Upload an MP4 video clip.")
+            return
+
+        relative = f"studio-clips/{project_id}/scene_{scene_index + 1}.mp4"
+        public_root = (RENDERER_DIR / "public").resolve()
+        destination = (public_root / relative).resolve()
+        if not destination.is_relative_to(public_root):
+            self._error(400, "Invalid video asset destination.")
+            return
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        temporary = destination.with_name(destination.name + f".{uuid.uuid4().hex}.upload")
+        remaining = length
+        header = bytearray()
+        try:
+            with temporary.open("wb") as output:
+                while remaining:
+                    chunk = self.rfile.read(min(1024 * 1024, remaining))
+                    if not chunk:
+                        raise ValueError("Video upload ended before all bytes were received.")
+                    if len(header) < 12:
+                        header.extend(chunk[: 12 - len(header)])
+                    output.write(chunk)
+                    remaining -= len(chunk)
+            if len(header) < 12 or header[4:8] != b"ftyp":
+                raise ValueError("The uploaded file is not a valid MP4 video.")
+            temporary.replace(destination)
+            scenes[scene_index]["source_video"] = relative
+            _update_project_script(project_id, project["script"])
+            self._json(200, get_project(project_id))
+        except (OSError, ValueError, sqlite3.Error, StudioError) as exc:
+            temporary.unlink(missing_ok=True)
+            if isinstance(exc, ValueError):
+                self._error(400, str(exc))
+            else:
+                LOGGER.exception("Scene clip upload failed for project %s scene %s.", project_id, scene_index)
+                self._error(500, str(exc) if isinstance(exc, StudioError) else "The scene video could not be saved.")
+
     def do_POST(self) -> None:
         if not self._authorized():
             return
         path = urlsplit(self.path).path
         try:
+            upload_segments = [unquote(part) for part in path.strip("/").split("/")]
+            if (
+                len(upload_segments) == 6
+                and upload_segments[:2] == ["api", "projects"]
+                and upload_segments[3] == "scenes"
+                and upload_segments[5] == "clip"
+            ):
+                try:
+                    scene_index = int(upload_segments[4])
+                except ValueError:
+                    self._error(400, "Scene number is invalid.")
+                    return
+                self._upload_scene_clip(upload_segments[2], scene_index)
+                return
             payload = _read_json_body(self)
             if path == "/api/generations":
                 normalized = normalize_generation_payload(payload)
