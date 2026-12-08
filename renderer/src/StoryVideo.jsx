@@ -22,6 +22,15 @@ const LOCATION_PALETTES = [
   { sky: "#173d4a", glow: "#85d6d2", ground: "#235c53", accent: "#e5dd9a" },
 ];
 
+const REFERENCE_COLOR_FILTERS = {
+  natural: "none",
+  cinematic: "contrast(1.08) saturate(1.08)",
+  high_contrast: "contrast(1.22) saturate(0.94)",
+  vibrant: "saturate(1.32)",
+  warm: "sepia(0.12) saturate(1.12)",
+  cool: "hue-rotate(9deg) saturate(0.92)",
+};
+
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 
 function paletteFor(scene, sceneIndex) {
@@ -1105,9 +1114,15 @@ function ThreeWorld({ scene, palette, time, duration, audioCues, characterModels
   );
 }
 
-function Subtitle({ audioCues, time }) {
+function Subtitle({ audioCues, time, captionStyle = "standard" }) {
   const line = activeSpeech(audioCues, time);
-  if (!line) return null;
+  if (!line || captionStyle === "none") return null;
+  const elapsed = Math.max(0, time - line.start_seconds);
+  const cueProgress = Math.min(1, elapsed / Math.max(0.1, line.duration_seconds));
+  const kineticScale = captionStyle === "kinetic"
+    ? 0.96 + Math.sin(Math.min(1, cueProgress * 5) * Math.PI) * 0.04
+    : 1;
+  const minimal = captionStyle === "minimal";
 
   return (
     <div
@@ -1119,14 +1134,15 @@ function Subtitle({ audioCues, time }) {
         display: "flex",
         flexDirection: "column",
         alignItems: "center",
-        gap: 6,
+        gap: minimal ? 3 : 6,
         textAlign: "center",
         fontFamily: '"Nirmala UI", "Segoe UI", Arial, sans-serif',
         textShadow: "0 3px 14px rgba(0,0,0,.9)",
+        transform: `scale(${kineticScale})`,
         zIndex: 7,
       }}
     >
-      {line.speaker ? (
+      {line.speaker && !minimal ? (
         <span
           style={{
             padding: "5px 13px",
@@ -1144,11 +1160,11 @@ function Subtitle({ audioCues, time }) {
       <span
         style={{
           maxWidth: 860,
-          padding: "10px 18px",
-          borderRadius: 10,
-          background: "rgba(7,9,15,.82)",
+          padding: minimal ? "4px 0" : "10px 18px",
+          borderRadius: minimal ? 0 : 10,
+          background: minimal ? "rgba(7,9,15,.22)" : "rgba(7,9,15,.82)",
           color: "white",
-          fontSize: line.is_narration ? 32 : 38,
+          fontSize: minimal ? (line.is_narration ? 27 : 32) : (line.is_narration ? 32 : 38),
           fontWeight: 700,
           lineHeight: 1.18,
           overflowWrap: "break-word",
@@ -1160,13 +1176,24 @@ function Subtitle({ audioCues, time }) {
   );
 }
 
-function StoryScene({ scene, index, sceneCount, animationStyle, title, audioCues, characterModels }) {
+function StoryScene({
+  scene,
+  index,
+  sceneCount,
+  animationStyle,
+  title,
+  audioCues,
+  characterModels,
+  referenceProfile,
+}) {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const time = frame / fps;
   const duration = Math.max(0.1, Number(scene.duration_seconds) || 0.1);
   const palette = paletteFor(scene, index);
   const editing = scene.editing || {};
+  const captionStyle = referenceProfile?.caption_style || "standard";
+  const colorFilter = REFERENCE_COLOR_FILTERS[referenceProfile?.color_treatment] || "none";
   const transition = editing.transition_in || "fade";
   const fade = transition === "fade" ? Math.min(0.35, duration / 4) : 0;
   const opacity = fade
@@ -1254,6 +1281,7 @@ function StoryScene({ scene, index, sceneCount, animationStyle, title, audioCues
           overflow: "hidden",
           transform: `translate3d(${cameraX}px, ${cameraY}px, 0) scale(${cameraZoom})`,
           transformOrigin: editing.shot_type === "insert" ? "50% 45%" : "50% 50%",
+          filter: colorFilter,
         }}
       >
         {scene.source_video ? (
@@ -1283,7 +1311,7 @@ function StoryScene({ scene, index, sceneCount, animationStyle, title, audioCues
           />
         )}
       </div>
-      <Subtitle audioCues={audioCues} time={time} />
+      <Subtitle audioCues={audioCues} time={time} captionStyle={captionStyle} />
     </AbsoluteFill>
   );
 }
@@ -1296,6 +1324,7 @@ export function StoryVideo({
   background_music = null,
   background_music_volume = 0.16,
   character_models = {},
+  reference_profile = {},
 }) {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
@@ -1341,6 +1370,7 @@ export function StoryVideo({
           title={title}
           audioCues={sceneAudioCues}
           characterModels={character_models}
+          referenceProfile={reference_profile}
         />
       </Sequence>
     );
