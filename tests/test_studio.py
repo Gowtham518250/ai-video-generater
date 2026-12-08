@@ -4,6 +4,7 @@ import tempfile
 import unittest
 import json
 import os
+import struct
 import wave
 from pathlib import Path
 from threading import Thread
@@ -65,6 +66,40 @@ def valid_script(language_code="en", scene_count=1):
             for index in range(1, scene_count + 1)
         ],
     }
+
+
+
+def minimal_glb(external_image_uri=None):
+    document = {
+        "asset": {"version": "2.0", "generator": "Studio test fixture"},
+        "buffers": [{"byteLength": 36}],
+        "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 36}],
+        "accessors": [{
+            "bufferView": 0,
+            "componentType": 5126,
+            "count": 3,
+            "type": "VEC3",
+            "min": [-1, -1, -1],
+            "max": [1, 1, 1],
+        }],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+        "nodes": [{"mesh": 0}],
+        "scenes": [{"nodes": [0]}],
+        "scene": 0,
+    }
+    if external_image_uri:
+        document["images"] = [{"uri": external_image_uri}]
+    json_chunk = json.dumps(document, separators=(",", ":")).encode("utf-8")
+    json_chunk += b" " * ((4 - len(json_chunk) % 4) % 4)
+    binary_chunk = b"\\x00" * 36
+    total_length = 12 + 8 + len(json_chunk) + 8 + len(binary_chunk)
+    return (
+        struct.pack("<4sII", b"glTF", 2, total_length)
+        + struct.pack("<II", len(json_chunk), 0x4E4F534A)
+        + json_chunk
+        + struct.pack("<II", len(binary_chunk), 0x004E4942)
+        + binary_chunk
+    )
 
 
 def valid_generation_result():
@@ -143,6 +178,24 @@ class GenerationValidationTests(unittest.TestCase):
         self.assertEqual(len(result["concepts"]), 3)
         self.assertEqual(result["selected_concept_id"], "concept_2")
         self.assertEqual(result["concepts"][1]["overall_score"], 8)
+
+    def test_accepts_valid_character_model_assignment(self):
+        script = valid_script()
+        model_path = "studio-character-models/" + "a" * 32 + "/" + "b" * 32 + ".glb"
+        script["character_models"] = {"Mira": model_path}
+        clean = studio.validate_script(script, "en")
+        self.assertEqual(clean["character_models"]["Mira"], model_path)
+
+    def test_rejects_invalid_or_unknown_character_model_assignment(self):
+        for assignment in (
+            {"Mira": "../../outside.glb"},
+            {"Unknown": "studio-character-models/" + "a" * 32 + "/" + "b" * 32 + ".glb"},
+        ):
+            with self.subTest(assignment=assignment):
+                script = valid_script()
+                script["character_models"] = assignment
+                with self.assertRaises(studio.StudioError):
+                    studio.validate_script(script, "en")
 
     def test_rejects_script_in_wrong_language(self):
         with self.assertRaisesRegex(studio.StudioError, "language"):
@@ -554,6 +607,34 @@ class SpeechAudioTests(unittest.TestCase):
         self.assertLessEqual(final_scene_silence, studio.MAX_SPEECH_SILENCE_SECONDS)
         self.assertAlmostEqual(props["estimated_duration_seconds"], 30.18, places=2)
         self.assertTrue(narration_file_exists)
+
+
+class GlbValidationTests(unittest.TestCase):
+    def test_accepts_self_contained_glb_with_mesh_and_binary_data(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "character.glb"
+            payload = minimal_glb()
+            path.write_bytes(payload)
+            result = studio._validate_glb_file(path, len(payload))
+        self.assertEqual(result["mesh_count"], 1)
+        self.assertEqual(result["node_count"], 1)
+
+    def test_rejects_glb_with_external_texture_dependency(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "character.glb"
+            payload = minimal_glb("textures/skin.png")
+            path.write_bytes(payload)
+            with self.assertRaisesRegex(studio.StudioError, "self-contained"):
+                studio._validate_glb_file(path, len(payload))
+
+    def test_rejects_glb_with_mismatched_declared_size(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "character.glb"
+            payload = bytearray(minimal_glb())
+            payload[8:12] = struct.pack("<I", len(payload) + 4)
+            path.write_bytes(payload)
+            with self.assertRaisesRegex(studio.StudioError, "valid glTF 2.0"):
+                studio._validate_glb_file(path, len(payload))
 
 
 class ProjectPersistenceTests(unittest.TestCase):
