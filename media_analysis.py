@@ -1,0 +1,293 @@
+from __future__ import annotations
+
+import json
+import math
+import re
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+
+class MediaAnalysisError(RuntimeError):
+    pass
+
+
+def _binary(name: str) -> str:
+    value = shutil.which(name)
+    if not value:
+        raise MediaAnalysisError(
+            f"{name} was not found on PATH. Install FFmpeg (ffmpeg and ffprobe) and restart the Studio."
+        )
+    return value
+
+
+def _run(command: list[str], timeout: int, label: str) -> subprocess.CompletedProcess:
+    try:
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise MediaAnalysisError(f"{label} timed out. Try a shorter reference video.") from exc
+    except OSError as exc:
+        raise MediaAnalysisError(f"Could not start {label}. Check the FFmpeg installation.") from exc
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip()[-700:]
+        raise MediaAnalysisError(f"{label} failed." + (f" {detail}" if detail else ""))
+    return result
+
+
+def _ratio(value: str | None) -> float | None:
+    if not value or value in {"0/0", "N/A"}:
+        return None
+    try:
+        numerator, denominator = value.split("/", 1)
+        denominator_value = float(denominator)
+        if denominator_value == 0:
+            return None
+        return float(numerator) / denominator_value
+    except (ValueError, ZeroDivisionError):
+        return None
+
+
+def _parse_timecode(value: str) -> float | None:
+    try:
+        result = float(value)
+        return result if math.isfinite(result) and result >= 0 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _sample_frame(ffmpeg: str, path: Path, timestamp: float) -> bytes:
+    result = _run(
+        [
+            ffmpeg, "-hide_banner", "-loglevel", "error",
+            "-ss", f"{timestamp:.3f}", "-i", str(path),
+            "-frames:v", "1", "-vf", "scale=640:640:force_original_aspect_ratio=decrease",
+            "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1",
+        ],
+        timeout=45,
+        label="Reference frame extraction",
+    )
+    if not result.stdout:
+        raise MediaAnalysisError(f"Could not extract a representative frame at {timestamp:.1f}s.")
+    return result.stdout.encode("latin-1")
+
+
+def analyze_reference_video(path: str | Path) -> dict[str, Any]:
+    """Probe a local video and collect edit-relevant timing/audio/frame evidence.
+
+    This is deterministic media analysis, not a claim to recover the original editor's
+    timeline, plugin settings, or source project.
+    """
+    video_path = Path(path).resolve()
+    if not video_path.is_file():
+        raise MediaAnalysisError("Reference video file was not found.")
+    ffprobe = _binary("ffprobe")
+    ffmpeg = _binary("ffmpeg")
+
+    probe = _run(
+        [
+            ffprobe, "-v", "error", "-show_entries",
+            "format=duration,bit_rate,format_name:stream=codec_type,codec_name,width,height,r_frame_rate,avg_frame_rate,sample_rate,channels",
+            "-of", "json", str(video_path),
+        ],
+        timeout=30,
+        label="Video metadata inspection",
+    )
+    try:
+        data = json.loads(probe.stdout)
+    except json.JSONDecodeError as exc:
+        raise MediaAnalysisError("FFprobe returned invalid video metadata.") from exc
+
+    streams = data.get("streams", []) if isinstance(data, dict) else []
+    video_stream = next((item for item in streams if item.get("codec_type") == "video"), None)
+    audio_stream = next((item for item in streams if item.get("codec_type") == "audio"), None)
+    if not video_stream:
+        raise MediaAnalysisError("The uploaded file does not contain a video stream.")
+
+    format_info = data.get("format", {}) if isinstance(data, dict) else {}
+    duration = _parse_timecode(format_info.get("duration"))
+    if duration is None or duration <= 0:
+        raise MediaAnalysisError("Could not determine the reference video's duration.")
+    if duration > 900:
+        raise MediaAnalysisError("Reference videos are limited to 15 minutes for analysis.")
+    width = int(video_stream.get("width") or 0)
+    height = int(video_stream.get("height") or 0)
+    fps = _ratio(video_stream.get("avg_frame_rate")) or _ratio(video_stream.get("r_frame_rate"))
+    if width <= 0 or height <= 0:
+        raise MediaAnalysisError("The reference video has invalid frame dimensions.")
+
+    cut_result = _run(
+        [
+            ffmpeg, "-hide_banner", "-i", str(video_path),
+            "-vf", "select='gt(scene,0.28)',showinfo",
+            "-an", "-f", "null", "-",
+        ],
+        timeout=180,
+        label="Scene-change detection",
+    )
+    cut_times = []
+    for match in re.finditer(r"pts_time:([0-9]+(?:\.[0-9]+)?)", cut_result.stderr):
+        timestamp = _parse_timecode(match.group(1))
+        if timestamp is not None and 0.05 < timestamp < duration - 0.05:
+            if not cut_times or timestamp - cut_times[-1] > 0.15:
+                cut_times.append(round(timestamp, 3))
+        if len(cut_times) >= 500:
+            break
+
+    audio_report: dict[str, Any] = {
+        "present": bool(audio_stream),
+        "mean_volume_db": None,
+        "silence_segments": [],
+    }
+    if audio_stream:
+        audio_result = _run(
+            [
+                ffmpeg, "-hide_banner", "-i", str(video_path),
+                "-vn", "-af", "silencedetect=noise=-38dB:d=0.35,volumedetect",
+                "-f", "null", "-",
+            ],
+            timeout=180,
+            label="Audio analysis",
+        )
+        mean_match = re.search(r"mean_volume:\s*(-?[0-9.]+)\s*dB", audio_result.stderr)
+        if mean_match:
+            audio_report["mean_volume_db"] = float(mean_match.group(1))
+        silence_start = None
+        for line in audio_result.stderr.splitlines():
+            start_match = re.search(r"silence_start:\s*([0-9.]+)", line)
+            end_match = re.search(r"silence_end:\s*([0-9.]+)", line)
+            if start_match:
+                silence_start = float(start_match.group(1))
+            if end_match:
+                end_time = float(end_match.group(1))
+                if silence_start is not None and end_time > silence_start:
+                    audio_report["silence_segments"].append({
+                        "start_seconds": round(silence_start, 3),
+                        "end_seconds": round(end_time, 3),
+                        "duration_seconds": round(end_time - silence_start, 3),
+                    })
+                silence_start = None
+        audio_report["silence_segments"] = audio_report["silence_segments"][:100]
+
+    cut_intervals = [
+        cut_times[index] - (cut_times[index - 1] if index else 0.0)
+        for index in range(len(cut_times))
+    ]
+    if cut_times:
+        last_interval = max(0.0, duration - cut_times[-1])
+        cut_intervals.append(last_interval)
+    average_shot = sum(cut_intervals) / len(cut_intervals) if cut_intervals else duration
+    sorted_intervals = sorted(cut_intervals)
+    median_shot = (
+        sorted_intervals[len(sorted_intervals) // 2]
+        if sorted_intervals else duration
+    )
+
+    sample_times = sorted({round(duration * fraction, 3) for fraction in (0.08, 0.5, 0.88)})
+    frames = []
+    for index, timestamp in enumerate(sample_times[:3]):
+        frame_bytes = _sample_frame(ffmpeg, video_path, timestamp)
+        import base64
+        frames.append({
+            "timestamp_seconds": timestamp,
+            "label": f"Representative frame {index + 1} at {timestamp:.1f}s",
+            "data_url": "data:image/jpeg;base64," + base64.b64encode(frame_bytes).decode("ascii"),
+        })
+
+    return {
+        "metadata": {
+            "duration_seconds": round(duration, 3),
+            "width": width,
+            "height": height,
+            "fps": round(fps, 3) if fps else None,
+            "video_codec": video_stream.get("codec_name"),
+            "audio_codec": audio_stream.get("codec_name") if audio_stream else None,
+            "bitrate": int(format_info.get("bit_rate")) if str(format_info.get("bit_rate", "")).isdigit() else None,
+            "format": format_info.get("format_name"),
+        },
+        "cut_analysis": {
+            "scene_change_count": len(cut_times),
+            "scene_change_seconds": cut_times,
+            "average_shot_seconds": round(average_shot, 3),
+            "median_shot_seconds": round(median_shot, 3),
+            "estimated_cuts_per_minute": round(len(cut_times) / max(duration, 1) * 60, 2),
+            "threshold": 0.28,
+        },
+        "audio_analysis": audio_report,
+        "frames": frames,
+    }
+
+
+def inspect_rendered_video(path: str | Path, expected_duration: float | None = None) -> dict[str, Any]:
+    """Check final MP4 structure and flag common black/silent-output problems."""
+    video_path = Path(path).resolve()
+    ffprobe = _binary("ffprobe")
+    ffmpeg = _binary("ffmpeg")
+    probe = _run(
+        [
+            ffprobe, "-v", "error", "-show_entries",
+            "format=duration:stream=codec_type,codec_name,width,height,r_frame_rate",
+            "-of", "json", str(video_path),
+        ],
+        timeout=30,
+        label="Rendered video validation",
+    )
+    data = json.loads(probe.stdout)
+    streams = data.get("streams", [])
+    video_stream = next((item for item in streams if item.get("codec_type") == "video"), None)
+    audio_stream = next((item for item in streams if item.get("codec_type") == "audio"), None)
+    duration = _parse_timecode(data.get("format", {}).get("duration"))
+    checks = {
+        "file_exists": video_path.is_file(),
+        "file_nonempty": video_path.is_file() and video_path.stat().st_size >= 1024,
+        "video_stream": video_stream is not None,
+        "positive_duration": duration is not None and duration > 0,
+        "h264_video": bool(video_stream and video_stream.get("codec_name") == "h264"),
+    }
+    warnings = []
+    if not audio_stream:
+        warnings.append("No audio stream was detected in the rendered MP4.")
+    if duration is not None and expected_duration and abs(duration - expected_duration) > max(2.0, expected_duration * 0.08):
+        warnings.append("Rendered duration differs noticeably from the planned duration.")
+
+    black_segments = []
+    black_result = _run(
+        [
+            ffmpeg, "-hide_banner", "-i", str(video_path),
+            "-vf", "blackdetect=d=0.75:pix_th=0.10",
+            "-an", "-f", "null", "-",
+        ],
+        timeout=180,
+        label="Black-frame validation",
+    )
+    for match in re.finditer(
+        r"black_start:([0-9.]+)\s+black_end:([0-9.]+)\s+black_duration:([0-9.]+)",
+        black_result.stderr,
+    ):
+        black_segments.append({
+            "start_seconds": float(match.group(1)),
+            "end_seconds": float(match.group(2)),
+            "duration_seconds": float(match.group(3)),
+        })
+    if black_segments:
+        warnings.append(f"Detected {len(black_segments)} black segment(s) lasting at least 0.75 seconds.")
+
+    return {
+        "ok": all(checks.values()),
+        "checks": checks,
+        "duration_seconds": round(duration, 3) if duration is not None else None,
+        "width": int(video_stream.get("width") or 0) if video_stream else None,
+        "height": int(video_stream.get("height") or 0) if video_stream else None,
+        "fps": _ratio(video_stream.get("r_frame_rate")) if video_stream else None,
+        "audio_present": audio_stream is not None,
+        "black_segments": black_segments[:100],
+        "warnings": warnings,
+    }
