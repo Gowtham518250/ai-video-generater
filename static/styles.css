@@ -596,3 +596,6 @@ button.timeline-segment:hover { border-color: var(--accent); color: var(--text);
 }
 .reference-shot-row > strong { font-size: 11px; }
 .reference-shot-row > p { margin: 4px 0 0; }
+
+
+.job-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }

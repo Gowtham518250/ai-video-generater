@@ -146,6 +146,10 @@
               <span class="spinner" aria-hidden="true"></span>
               <div><strong id="job-message">Waiting for the job…</strong><p id="job-detail">No fake progress percentages—this updates when the AI stage changes.</p></div>
             </div>
+            <div class="job-actions">
+              <button id="cancel-ai-job" class="button button-secondary small-button" type="button" hidden>Cancel AI task</button>
+              <button id="retry-ai-job" class="button button-secondary small-button" type="button" hidden>Retry last AI task</button>
+            </div>
             <div id="project-summary" class="project-summary" hidden></div>
             <div id="generation-error" class="notice notice-error" role="alert" hidden></div>
           </aside>

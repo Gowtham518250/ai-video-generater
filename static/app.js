@@ -1247,6 +1247,7 @@
     $("#job-status").hidden = false;
     $("#job-message").textContent = message;
     $("#job-detail").textContent = detail;
+    $("#cancel-ai-job").hidden = !state.activeJobId;
     $("#generation-error").hidden = true;
   }
 
@@ -1263,6 +1264,9 @@
       setJobStatus(job.message, detail);
       if (job.status === "succeeded") {
         state.activeJobId = null;
+        state.lastFailedJobId = null;
+        $("#cancel-ai-job").hidden = true;
+        $("#retry-ai-job").hidden = true;
         const project = await api(`/api/projects/${encodeURIComponent(job.result.project_id)}`);
         renderProject(project);
         $("#project-summary").hidden = false;
@@ -1271,11 +1275,16 @@
         showToast(job.message);
         return;
       }
-      if (job.status === "failed") {
+      if (job.status === "failed" || job.status === "cancelled") {
         state.activeJobId = null;
+        state.lastFailedJobId = jobId;
+        $("#cancel-ai-job").hidden = true;
+        $("#retry-ai-job").hidden = false;
         $("#job-status").hidden = true;
         $("#job-empty").hidden = true;
-        $("#generation-error").textContent = job.error || "Generation failed. Check the local server log.";
+        $("#generation-error").textContent = job.status === "cancelled"
+          ? "AI task cancelled. Your previously saved project data is unchanged."
+          : job.error || "Generation failed. Check the local server log.";
         $("#generation-error").hidden = false;
         return;
       }
@@ -1283,6 +1292,8 @@
   }
 
   async function startJob(path, payload, label) {
+    state.lastFailedJobId = null;
+    $("#retry-ai-job").hidden = true;
     setJobStatus(label, "Queued locally; no progress is simulated.");
     try {
       const result = await api(path, { method: "POST", body: JSON.stringify(payload) });
@@ -1561,6 +1572,41 @@
         $("#form-error").hidden = false;
       } finally {
         $("#generate-button").disabled = false;
+      }
+    });
+    $("#cancel-ai-job").addEventListener("click", async () => {
+      const jobId = state.activeJobId;
+      if (!jobId) return;
+      const button = $("#cancel-ai-job");
+      button.disabled = true;
+      try {
+        await api(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, {
+          method: "POST",
+          body: JSON.stringify({}),
+        });
+        showToast("AI task cancellation requested.", "success");
+      } catch (error) {
+        showToast(error.message, "error");
+      } finally {
+        button.disabled = false;
+      }
+    });
+    $("#retry-ai-job").addEventListener("click", async () => {
+      const jobId = state.lastFailedJobId;
+      if (!jobId) return;
+      const button = $("#retry-ai-job");
+      button.disabled = true;
+      try {
+        const result = await api(`/api/jobs/${encodeURIComponent(jobId)}/retry`, {
+          method: "POST",
+          body: JSON.stringify({}),
+        });
+        button.hidden = true;
+        await waitForJob(result.job_id);
+      } catch (error) {
+        showToast(error.message, "error");
+      } finally {
+        button.disabled = false;
       }
     });
     $("#character-models").addEventListener("change", async (event) => {

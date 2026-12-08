@@ -1237,5 +1237,49 @@ class RenderJobControlTests(unittest.TestCase):
         create.assert_called_once_with("project-id")
 
 
+
+
+class AIJobControlTests(unittest.TestCase):
+    def test_cancel_running_ai_job_sets_event_and_status(self):
+        job_id = "b" * 32
+        event = studio.threading.Event()
+        running = {"id": job_id, "status": "running"}
+        cancelled = {"id": job_id, "status": "cancelled"}
+        with (
+            patch.object(studio, "_get_job", side_effect=[running, cancelled]),
+            patch.object(studio, "_set_job") as set_job,
+            patch.dict(studio.JOB_CANCEL_EVENTS, {job_id: event}),
+        ):
+            result = studio._cancel_job(job_id)
+        self.assertTrue(event.is_set())
+        self.assertEqual(result["status"], "cancelled")
+        set_job.assert_called_once_with(job_id, "cancelled", "AI job cancelled by the user.")
+
+    def test_completed_ai_job_cannot_be_cancelled(self):
+        job = {"id": "c" * 32, "status": "succeeded"}
+        with patch.object(studio, "_get_job", return_value=job):
+            with self.assertRaisesRegex(ValueError, "Only queued or running"):
+                studio._cancel_job(job["id"])
+
+    def test_retry_failed_ai_job_creates_new_task_from_saved_payload(self):
+        job_id = "d" * 32
+        job = {"id": job_id, "status": "failed"}
+        payload = ("regenerate_scene", "project-id", {"scene_index": 0, "instruction": "Improve continuity."})
+        with (
+            patch.object(studio, "_get_job", return_value=job),
+            patch.object(studio, "_get_job_retry_payload", return_value=payload),
+            patch.object(studio, "_new_job", return_value="e" * 32) as create,
+        ):
+            result = studio._retry_job(job_id)
+        self.assertEqual(result, "e" * 32)
+        create.assert_called_once_with("regenerate_scene", {"scene_index": 0, "instruction": "Improve continuity."}, "project-id")
+
+    def test_successful_ai_job_cannot_be_retried(self):
+        job = {"id": "f" * 32, "status": "succeeded"}
+        with patch.object(studio, "_get_job", return_value=job):
+            with self.assertRaisesRegex(ValueError, "Only failed or cancelled"):
+                studio._retry_job(job["id"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -57,6 +57,8 @@ MAX_INPUT_CHARS = 30_000
 MAX_SCENES = 160
 LOGGER = logging.getLogger("ai_video_studio")
 EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="studio-ai")
+JOB_STATE_LOCK = threading.RLock()
+JOB_CANCEL_EVENTS: dict[str, threading.Event] = {}
 RENDER_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="story-render")
 RENDER_STATE_LOCK = threading.RLock()
 RENDER_CANCEL_EVENTS: dict[str, threading.Event] = {}
@@ -1657,7 +1659,7 @@ def _set_reference_record(
         )
 
 
-def _analyze_reference_job(project_id: str, relative_path: str, on_progress=None) -> dict:
+def _analyze_reference_job(project_id: str, relative_path: str, on_progress=None, should_cancel=None) -> dict:
     root = DATA_DIR.resolve()
     media_path = (root / relative_path).resolve()
     if not media_path.is_relative_to(root) or not media_path.is_file():
@@ -1667,9 +1669,15 @@ def _analyze_reference_job(project_id: str, relative_path: str, on_progress=None
             on_progress("Inspecting metadata, scene cuts, pacing and audio")
         report = analyze_reference_video(media_path)
         frames = report.pop("frames", [])
+        if should_cancel and should_cancel():
+            _set_reference_record(project_id, relative_path, "cancelled", report)
+            return {"cancelled": True}
         if on_progress:
             on_progress("Analyzing representative frames with Groq vision")
         profile = _post_groq_vision(report, frames)
+        if should_cancel and should_cancel():
+            _set_reference_record(project_id, relative_path, "cancelled", report, profile)
+            return {"cancelled": True}
         project = get_project(project_id)
         if not project:
             raise StudioError("Project no longer exists.")
@@ -1834,15 +1842,76 @@ def _new_job(job_type: str, payload: dict, project_id: str | None = None) -> str
             "INSERT INTO jobs VALUES (?, ?, ?, 'queued', 'Queued for Groq', ?, NULL, NULL, ?, ?)",
             (job_id, job_type, project_id, json.dumps(payload, ensure_ascii=False), now, now),
         )
-    future = EXECUTOR.submit(_run_job, job_id)
+    with JOB_STATE_LOCK:
+        JOB_CANCEL_EVENTS[job_id] = threading.Event()
+    try:
+        future = EXECUTOR.submit(_run_job, job_id)
+    except Exception:
+        with JOB_STATE_LOCK:
+            JOB_CANCEL_EVENTS.pop(job_id, None)
+        _set_job(job_id, "failed", "AI job could not be queued", error="The local AI worker could not accept this job.")
+        raise
     future.add_done_callback(lambda finished: _record_unexpected_failure(job_id, finished))
     return job_id
+
+
+def _job_cancel_requested(job_id: str) -> bool:
+    with JOB_STATE_LOCK:
+        cancel_event = JOB_CANCEL_EVENTS.get(job_id)
+    return bool(cancel_event and cancel_event.is_set())
+
+
+def _cancel_job(job_id: str) -> dict:
+    job = _get_job(job_id)
+    if not job:
+        raise ValueError("AI job not found.")
+    if job["status"] == "cancelled":
+        return job
+    if job["status"] not in {"queued", "running"}:
+        raise ValueError("Only queued or running AI jobs can be cancelled.")
+    with JOB_STATE_LOCK:
+        cancel_event = JOB_CANCEL_EVENTS.get(job_id)
+        if cancel_event:
+            cancel_event.set()
+    _set_job(job_id, "cancelled", "AI job cancelled by the user.")
+    return _get_job(job_id) or {**job, "status": "cancelled"}
+
+
+def _get_job_retry_payload(job_id: str) -> tuple[str, str | None, dict] | None:
+    with _connect() as connection:
+        row = connection.execute(
+            "SELECT job_type, project_id, payload_json FROM jobs WHERE id=?",
+            (job_id,),
+        ).fetchone()
+    if not row:
+        return None
+    try:
+        payload = json.loads(row["payload_json"])
+    except (TypeError, json.JSONDecodeError) as exc:
+        raise StudioError("The original AI job payload cannot be read for retry.") from exc
+    if not isinstance(payload, dict):
+        raise StudioError("The original AI job payload is invalid.")
+    return row["job_type"], row["project_id"], payload
+
+
+def _retry_job(job_id: str) -> str:
+    job = _get_job(job_id)
+    if not job:
+        raise ValueError("AI job not found.")
+    if job["status"] not in {"failed", "cancelled"}:
+        raise ValueError("Only failed or cancelled AI jobs can be retried.")
+    retry_data = _get_job_retry_payload(job_id)
+    if retry_data is None:
+        raise ValueError("The original AI job could not be found.")
+    job_type, project_id, payload = retry_data
+    return _new_job(job_type, payload, project_id)
 
 
 def _set_job(job_id: str, status: str, message: str, result: dict | None = None, error: str | None = None) -> None:
     with _connect() as connection:
         connection.execute(
-            "UPDATE jobs SET status=?, message=?, result_json=?, error=?, updated_at=? WHERE id=?",
+            "UPDATE jobs SET status=?, message=?, result_json=?, error=?, updated_at=? "
+            "WHERE id=? AND status!='cancelled'",
             (
                 status,
                 message,
@@ -2630,6 +2699,9 @@ def _record_unexpected_failure(job_id: str, future: Future) -> None:
     error = future.exception()
     if error is None:
         return
+    current = _get_job(job_id)
+    if current and current.get("status") == "cancelled":
+        return
     LOGGER.error(
         "Unexpected error in AI job %s.",
         job_id,
@@ -2644,20 +2716,28 @@ def _record_unexpected_failure(job_id: str, future: Future) -> None:
 
 
 def _run_job(job_id: str) -> None:
+    with JOB_STATE_LOCK:
+        cancel_event = JOB_CANCEL_EVENTS.get(job_id)
     with _connect() as connection:
         row = connection.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
     if not row:
         raise ValueError("AI job disappeared before it started.")
     job = dict(row)
     payload = json.loads(job["payload_json"])
-    _set_job(job_id, "running", "Generating structured story content with Groq")
     try:
+        if cancel_event and cancel_event.is_set():
+            _set_job(job_id, "cancelled", "AI job cancelled before it started.")
+            return
+        _set_job(job_id, "running", "Generating structured story content with Groq")
         if job["job_type"] == "generate":
             normalized = normalize_generation_payload(payload)
             result = _generate_concepts_and_script(
                 normalized,
                 on_progress=lambda message: _set_job(job_id, "running", message),
             )
+            if _job_cancel_requested(job_id):
+                _set_job(job_id, "cancelled", "AI job cancelled by the user.")
+                return
             project_id = _save_project(normalized, result)
             _set_job(job_id, "succeeded", "Concepts and script are ready", {"project_id": project_id})
         elif job["job_type"] == "select_concept":
@@ -2675,6 +2755,9 @@ def _run_job(job_id: str) -> None:
                 concept,
                 on_progress=lambda message: _set_job(job_id, "running", message),
             )
+            if _job_cancel_requested(job_id):
+                _set_job(job_id, "cancelled", "AI job cancelled by the user.")
+                return
             result = {
                 "concepts": project["concepts"],
                 "selected_concept_id": concept["id"],
@@ -2689,7 +2772,11 @@ def _run_job(job_id: str) -> None:
                 job["project_id"],
                 payload["relative_path"],
                 on_progress=lambda message: _set_job(job_id, "running", message),
+                should_cancel=lambda: _job_cancel_requested(job_id),
             )
+            if result.get("cancelled") or _job_cancel_requested(job_id):
+                _set_job(job_id, "cancelled", "Reference analysis cancelled by the user.")
+                return
             _set_job(job_id, "succeeded", "Reference style profile is ready", result)
         elif job["job_type"] == "regenerate_scene":
             project = get_project(job["project_id"])
@@ -2697,6 +2784,9 @@ def _run_job(job_id: str) -> None:
                 raise ValueError("Project no longer exists.")
             index = payload["scene_index"]
             scene = _regenerate_scene(project, index, payload["instruction"])
+            if _job_cancel_requested(job_id):
+                _set_job(job_id, "cancelled", "AI job cancelled by the user.")
+                return
             script = project["script"]
             script["scenes"][index] = scene
             script["estimated_duration_seconds"] = round(
@@ -2707,8 +2797,14 @@ def _run_job(job_id: str) -> None:
         else:
             raise ValueError("Unsupported AI job type.")
     except (StudioError, MediaAnalysisError, ValueError, sqlite3.Error) as exc:
-        LOGGER.warning("AI job %s failed: %s", job_id, exc)
-        _set_job(job_id, "failed", "Generation failed", error=str(exc))
+        if _job_cancel_requested(job_id):
+            _set_job(job_id, "cancelled", "AI job cancelled by the user.")
+        else:
+            LOGGER.warning("AI job %s failed: %s", job_id, exc)
+            _set_job(job_id, "failed", "Generation failed", error=str(exc))
+    finally:
+        with JOB_STATE_LOCK:
+            JOB_CANCEL_EVENTS.pop(job_id, None)
 
 
 def _get_job(job_id: str) -> dict | None:
@@ -3602,6 +3698,14 @@ def _validate_glb_file(path: Path, expected_size: int) -> dict:
                 self._upload_scene_clip(upload_segments[2], scene_index)
                 return
             payload = _read_json_body(self)
+            if len(segments) == 4 and segments[:2] == ["api", "jobs"] and segments[3] == "cancel":
+                job = _cancel_job(segments[2])
+                self._json(200, job)
+                return
+            if len(segments) == 4 and segments[:2] == ["api", "jobs"] and segments[3] == "retry":
+                job_id = _retry_job(segments[2])
+                self._json(202, {"job_id": job_id})
+                return
             if path == "/api/generations":
                 normalized = normalize_generation_payload(payload)
                 job_id = _new_job("generate", normalized)
