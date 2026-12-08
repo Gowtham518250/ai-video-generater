@@ -340,7 +340,7 @@
   }
 
   function timelineSceneDataFromCards() {
-    return $(".scene-card", $("#scene-list")).map((card) => ({
+    return $$(".scene-card", $("#scene-list")).map((card) => ({
       id: card.dataset.sceneId,
       title: $('[data-field="title"]', card)?.value || "Untitled scene",
       duration_seconds: Math.max(0.1, Number($('[data-field="duration_seconds"]', card)?.value) || 0.1),
@@ -400,7 +400,7 @@
   }
 
   function refreshSceneOrderControls() {
-    const cards = $(".scene-card", $("#scene-list"));
+    const cards = $$(".scene-card", $("#scene-list"));
     cards.forEach((card, index) => {
       card.dataset.sceneIndex = String(index);
       const number = $(".scene-number", card);
@@ -414,7 +414,7 @@
 
   function moveScene(card, direction) {
     const list = $("#scene-list");
-    const cards = $(".scene-card", list);
+    const cards = $$(".scene-card", list);
     const index = cards.indexOf(card);
     const target = index + direction;
     if (index < 0 || target < 0 || target >= cards.length) return;
