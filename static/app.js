@@ -212,10 +212,22 @@
   function renderScene(scene, index) {
     const card = node("article", "scene-card");
     card.dataset.sceneIndex = String(index);
+    card.dataset.sceneId = scene.id;
     const heading = node("div", "scene-heading");
     const headline = node("div");
     headline.append(node("span", "scene-number", `SCENE ${String(index + 1).padStart(2, "0")}`), node("h4", "", scene.title));
-    heading.append(headline, node("span", "count-pill", formatDuration(scene.duration_seconds)));
+    const order = node("div", "scene-order-actions");
+    const up = node("button", "button button-secondary tiny-button", "↑");
+    up.type = "button";
+    up.title = "Move scene earlier";
+    up.dataset.moveScene = "-1";
+    up.disabled = index === 0;
+    const down = node("button", "button button-secondary tiny-button", "↓");
+    down.type = "button";
+    down.title = "Move scene later";
+    down.dataset.moveScene = "1";
+    order.append(up, down);
+    heading.append(headline, node("span", "count-pill", formatDuration(scene.duration_seconds)), order);
     card.append(heading);
 
     const sceneGrid = node("div", "scene-field-grid");
@@ -270,6 +282,91 @@
     regenerate.append(instruction, button);
     card.append(regenerate);
     return card;
+  }
+
+  function timelineSceneDataFromCards() {
+    return $(".scene-card", $("#scene-list")).map((card) => ({
+      id: card.dataset.sceneId,
+      title: $('[data-field="title"]', card)?.value || "Untitled scene",
+      duration_seconds: Math.max(0.1, Number($('[data-field="duration_seconds"]', card)?.value) || 0.1),
+      dialogue: ($('[data-field="dialogue"]', card)?.value || "").trim(),
+    }));
+  }
+
+  function renderTimeline(project) {
+    const root = $("#timeline-view");
+    if (!root) return;
+    root.replaceChildren();
+    const scenes = project.script.scenes || [];
+    if (!scenes.length) {
+      root.append(node("p", "empty-copy", "Timeline appears after script generation."));
+      return;
+    }
+    const totalSeconds = scenes.reduce((sum, scene) => sum + Math.max(0.1, Number(scene.duration_seconds) || 0.1), 0);
+    const totalFrames = Math.ceil(totalSeconds * 30);
+    root.append(node("p", "timeline-summary", `${scenes.length} scenes · ${formatDuration(totalSeconds)} · ${totalFrames.toLocaleString()} frames at 30 FPS`));
+
+    const tracks = [
+      { id: "video", label: "SCENE VIDEO", active: () => true },
+      { id: "dialogue", label: "DIALOGUE / CAPTIONS", active: (scene) => {
+        const value = Array.isArray(scene.dialogue) ? scene.dialogue.length > 0 : Boolean(scene.dialogue);
+        return value;
+      } },
+    ];
+    for (const track of tracks) {
+      const row = node("div", "timeline-track");
+      row.append(node("span", "timeline-track-label", track.label));
+      const lane = node("div", `timeline-lane timeline-lane-${track.id}`);
+      for (const [index, scene] of scenes.entries()) {
+        const active = track.active(scene);
+        const segment = node(
+          "button",
+          `timeline-segment ${active ? "timeline-active" : "timeline-inactive"} timeline-${track.id}`,
+          track.id === "video" ? `S${index + 1} · ${scene.title}` : active ? "Speech" : "—",
+        );
+        segment.type = "button";
+        segment.dataset.timelineSceneId = scene.id;
+        segment.style.flexGrow = String(Math.max(0.1, Number(scene.duration_seconds) || 0.1));
+        segment.title = `${scene.title} · ${formatDuration(scene.duration_seconds)}`;
+        lane.append(segment);
+      }
+      row.append(lane);
+      root.append(row);
+    }
+    const music = node("div", "timeline-track");
+    music.append(node("span", "timeline-track-label", "MUSIC"));
+    const musicLane = node("div", "timeline-lane timeline-lane-music");
+    const hasMusic = Boolean(project.script.background_music);
+    const musicSegment = node("div", `timeline-segment ${hasMusic ? "timeline-active timeline-music" : "timeline-inactive"}`, hasMusic ? "Background music" : "No background track");
+    musicSegment.style.flexGrow = String(Math.max(1, totalSeconds));
+    musicLane.append(musicSegment);
+    music.append(musicLane);
+    root.append(music);
+  }
+
+  function refreshSceneOrderControls() {
+    const cards = $(".scene-card", $("#scene-list"));
+    cards.forEach((card, index) => {
+      card.dataset.sceneIndex = String(index);
+      const number = $(".scene-number", card);
+      if (number) number.textContent = `SCENE ${String(index + 1).padStart(2, "0")}`;
+      const up = $('[data-move-scene="-1"]', card);
+      const down = $('[data-move-scene="1"]', card);
+      if (up) up.disabled = index === 0;
+      if (down) down.disabled = index === cards.length - 1;
+    });
+  }
+
+  function moveScene(card, direction) {
+    const list = $("#scene-list");
+    const cards = $(".scene-card", list);
+    const index = cards.indexOf(card);
+    const target = index + direction;
+    if (index < 0 || target < 0 || target >= cards.length) return;
+    if (direction < 0) list.insertBefore(card, cards[target]);
+    else list.insertBefore(cards[target], card);
+    refreshSceneOrderControls();
+    renderTimeline({ script: { scenes: timelineSceneDataFromCards(), background_music: state.project?.script?.background_music } });
   }
 
   function renderVoiceProfiles(project) {
@@ -495,6 +592,7 @@
     renderVoiceProfiles(project);
     renderEditingPlan(project);
     renderReferenceAnalysis(project);
+    renderTimeline(project);
     const musicStatus = $("#background-music-status");
     if (musicStatus) {
       musicStatus.textContent = project.script.background_music
@@ -727,7 +825,10 @@
     script.scenes = $$(".scene-card", $("#scene-list")).map((card, index) => {
       const values = {};
       $$("[data-field]", card).forEach((input) => { values[input.dataset.field] = input.value; });
-      const scene = structuredClone(state.project.script.scenes[index]);
+      const sceneId = card.dataset.sceneId;
+      const originalScene = state.project.script.scenes.find((item) => item.id === sceneId)
+        || state.project.script.scenes[index];
+      const scene = structuredClone(originalScene);
       const previousMotionSource = JSON.stringify([
         scene.title,
         scene.description,
@@ -881,6 +982,15 @@
     $("#scene-list").addEventListener("change", async (event) => {
       const input = event.target.closest("[data-upload-scene-clip]");
       if (input) await uploadSceneClip(input);
+      if (event.target.matches('[data-field="duration_seconds"], [data-field="title"], [data-field="dialogue"]')) {
+        renderTimeline({ script: { scenes: timelineSceneDataFromCards(), background_music: state.project?.script?.background_music } });
+      }
+    });
+    $("#timeline-view").addEventListener("click", (event) => {
+      const segment = event.target.closest("[data-timeline-scene-id]");
+      if (!segment) return;
+      const card = $(".scene-card", $("#scene-list")).find((item) => item.dataset.sceneId === segment.dataset.timelineSceneId);
+      card?.scrollIntoView({ behavior: "smooth", block: "center" });
     });
     $("#upload-background-music").addEventListener("click", async () => {
       try {
@@ -922,6 +1032,12 @@
       }
     });
     $("#project-editor").addEventListener("click", async (event) => {
+      const moveButton = event.target.closest("[data-move-scene]");
+      if (moveButton) {
+        const card = moveButton.closest(".scene-card");
+        if (card) moveScene(card, Number(moveButton.dataset.moveScene));
+        return;
+      }
       const conceptButton = event.target.closest("[data-concept-id]");
       if (conceptButton) {
         conceptButton.disabled = true;
