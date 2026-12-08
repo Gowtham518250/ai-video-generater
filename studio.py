@@ -104,6 +104,7 @@ SCORE_KEYS = (
     "duration_suitability",
     "visual_potential",
 )
+MOTION_EASINGS = {"linear", "ease_in", "ease_out", "ease_in_out"}
 MOTION_ACTIONS = {
     "celebrate",
     "dance",
@@ -692,12 +693,51 @@ def validate_script(script: object, language_code: str) -> dict:
                 raise StudioError(
                     f"Scene {index + 1} motion cue phase must be before, during, or after."
                 )
+            start_seconds = cue.get("start_seconds")
+            cue_duration = cue.get("duration_seconds")
+            if start_seconds is not None or cue_duration is not None:
+                if (
+                    isinstance(start_seconds, bool)
+                    or not isinstance(start_seconds, (int, float))
+                    or not math.isfinite(start_seconds)
+                    or isinstance(cue_duration, bool)
+                    or not isinstance(cue_duration, (int, float))
+                    or not math.isfinite(cue_duration)
+                ):
+                    raise StudioError(
+                        f"Scene {index + 1} explicit motion cues need numeric start and duration."
+                    )
+                if start_seconds < 0 or cue_duration < 0.1 or start_seconds + cue_duration > float(duration) + 0.01:
+                    raise StudioError(
+                        f"Scene {index + 1} motion cue timing must fit inside the scene duration."
+                    )
+            easing = cue.get("easing", "ease_in_out")
+            if not isinstance(easing, str) or easing not in MOTION_EASINGS:
+                raise StudioError(f"Scene {index + 1} motion cue easing is not supported.")
+            intensity = cue.get("intensity", 1.0)
+            if (
+                isinstance(intensity, bool)
+                or not isinstance(intensity, (int, float))
+                or not math.isfinite(intensity)
+                or not 0.2 <= intensity <= 2.0
+            ):
+                raise StudioError(f"Scene {index + 1} motion cue intensity must be between 0.2 and 2.0.")
             clean_motion_cues.append(
                 {
                     "character": character,
                     "action": action_name,
                     "dialogue_index": dialogue_index,
                     "phase": phase,
+                    "easing": easing,
+                    "intensity": round(float(intensity), 3),
+                    **(
+                        {
+                            "start_seconds": round(float(start_seconds), 3),
+                            "duration_seconds": round(float(cue_duration), 3),
+                        }
+                        if start_seconds is not None and cue_duration is not None
+                        else {}
+                    ),
                 }
             )
         raw_environment_elements = scene.get("environment_elements", [])
