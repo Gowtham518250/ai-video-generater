@@ -1198,5 +1198,44 @@ class RenderOutputQualityTests(unittest.TestCase):
         self.assertTrue(any("silent audio section" in warning for warning in report["warnings"]))
 
 
+
+
+class RenderJobControlTests(unittest.TestCase):
+    def test_cancel_running_render_sets_event_and_status(self):
+        render_id = "d" * 32
+        event = studio.threading.Event()
+        process = type("ProcessStub", (), {"poll": lambda self: None, "terminate": lambda self: setattr(self, "terminated", True)})()
+        process.terminated = False
+        running = {"id": render_id, "status": "running"}
+        cancelled = {"id": render_id, "status": "cancelled"}
+        with (
+            patch.object(studio, "_get_render", side_effect=[running, cancelled]),
+            patch.object(studio, "_set_render") as set_render,
+            patch.dict(studio.RENDER_CANCEL_EVENTS, {render_id: event}),
+            patch.dict(studio.RENDER_PROCESSES, {render_id: process}),
+        ):
+            result = studio._cancel_render_job(render_id)
+        self.assertTrue(event.is_set())
+        self.assertTrue(process.terminated)
+        self.assertEqual(result["status"], "cancelled")
+        set_render.assert_called_once_with(render_id, "cancelled", "Render cancelled by the user.")
+
+    def test_only_failed_or_cancelled_renders_can_be_retried(self):
+        render = {"id": "e" * 32, "project_id": "project-id", "status": "succeeded"}
+        with patch.object(studio, "_get_render", return_value=render):
+            with self.assertRaisesRegex(ValueError, "Only failed or cancelled"):
+                studio._retry_render_job(render["id"])
+
+    def test_failed_render_retry_creates_a_new_render_job(self):
+        render = {"id": "f" * 32, "project_id": "project-id", "status": "failed"}
+        with (
+            patch.object(studio, "_get_render", return_value=render),
+            patch.object(studio, "_create_render_job", return_value="a" * 32) as create,
+        ):
+            result = studio._retry_render_job(render["id"])
+        self.assertEqual(result, "a" * 32)
+        create.assert_called_once_with("project-id")
+
+
 if __name__ == "__main__":
     unittest.main()

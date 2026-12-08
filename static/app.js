@@ -1109,6 +1109,50 @@
     } else if (render.status === "failed" && render.error) {
       card.append(node("p", "video-error", render.error));
     }
+    if (render.status === "queued" || render.status === "running") {
+      const actions = node("div", "video-actions");
+      const cancel = node("button", "button button-secondary small-button", "Cancel render");
+      cancel.type = "button";
+      cancel.addEventListener("click", async () => {
+        cancel.disabled = true;
+        try {
+          await api(`/api/renders/${encodeURIComponent(render.id)}/cancel`, {
+            method: "POST",
+            body: JSON.stringify({}),
+          });
+          showToast("Render cancellation requested.", "success");
+          await refreshProjectRenders(render.project_id);
+          if (!$("#videos-view").hidden) await refreshVideoLibrary();
+        } catch (error) {
+          cancel.disabled = false;
+          showToast(error.message, "error");
+        }
+      });
+      actions.append(cancel);
+      card.append(actions);
+    } else if (render.status === "failed" || render.status === "cancelled") {
+      const actions = node("div", "video-actions");
+      const retry = node("button", "button button-secondary small-button", "Retry render");
+      retry.type = "button";
+      retry.addEventListener("click", async () => {
+        retry.disabled = true;
+        try {
+          const result = await api(`/api/renders/${encodeURIComponent(render.id)}/retry`, {
+            method: "POST",
+            body: JSON.stringify({}),
+          });
+          showToast("A new render was queued.", "success");
+          await refreshProjectRenders(render.project_id);
+          if (!$("#videos-view").hidden) await refreshVideoLibrary();
+          watchRender(result.render_id, render.project_id);
+        } catch (error) {
+          retry.disabled = false;
+          showToast(error.message, "error");
+        }
+      });
+      actions.append(retry);
+      card.append(actions);
+    }
     return card;
   }
 

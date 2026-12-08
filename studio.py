@@ -58,6 +58,9 @@ MAX_SCENES = 160
 LOGGER = logging.getLogger("ai_video_studio")
 EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="studio-ai")
 RENDER_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="story-render")
+RENDER_STATE_LOCK = threading.RLock()
+RENDER_CANCEL_EVENTS: dict[str, threading.Event] = {}
+RENDER_PROCESSES: dict[str, subprocess.Popen] = {}
 RENDER_TIMEOUT_SECONDS = 3 * 60 * 60
 SPEECH_CUE_GAP_SECONDS = 0.18
 SPEECH_LEAD_IN_SECONDS = 0.35
@@ -1909,6 +1912,43 @@ def _set_render(
         )
 
 
+def _render_cancel_requested(render_id: str) -> bool:
+    with RENDER_STATE_LOCK:
+        cancel_event = RENDER_CANCEL_EVENTS.get(render_id)
+    return bool(cancel_event and cancel_event.is_set())
+
+
+def _cancel_render_job(render_id: str) -> dict:
+    render = _get_render(render_id)
+    if not render:
+        raise ValueError("Render job not found.")
+    if render["status"] == "cancelled":
+        return render
+    if render["status"] not in {"queued", "running"}:
+        raise ValueError("Only queued or running render jobs can be cancelled.")
+    with RENDER_STATE_LOCK:
+        cancel_event = RENDER_CANCEL_EVENTS.get(render_id)
+        process = RENDER_PROCESSES.get(render_id)
+        if cancel_event:
+            cancel_event.set()
+    _set_render(render_id, "cancelled", "Render cancelled by the user.")
+    if process is not None and process.poll() is None:
+        try:
+            process.terminate()
+        except OSError:
+            LOGGER.warning("Could not terminate local render process %s.", render_id)
+    return _get_render(render_id) or {**render, "status": "cancelled"}
+
+
+def _retry_render_job(render_id: str) -> str:
+    render = _get_render(render_id)
+    if not render:
+        raise ValueError("Render job not found.")
+    if render["status"] not in {"failed", "cancelled"}:
+        raise ValueError("Only failed or cancelled renders can be retried.")
+    return _create_render_job(render["project_id"])
+
+
 def _create_render_job(project_id: str) -> str:
     project = get_project(project_id)
     if not project:
@@ -1939,7 +1979,15 @@ def _create_render_job(project_id: str) -> str:
             "VALUES (?, ?, 'queued', ?, ?, NULL, ?, ?)",
             (render_id, project_id, "Queued for code-based rendering", output_filename, now, now),
         )
-    future = RENDER_EXECUTOR.submit(_run_render, render_id)
+    with RENDER_STATE_LOCK:
+        RENDER_CANCEL_EVENTS[render_id] = threading.Event()
+    try:
+        future = RENDER_EXECUTOR.submit(_run_render, render_id)
+    except Exception:
+        with RENDER_STATE_LOCK:
+            RENDER_CANCEL_EVENTS.pop(render_id, None)
+        _set_render(render_id, "failed", "Render could not be queued", error="The local render worker could not accept this job.")
+        raise
     future.add_done_callback(
         lambda finished: _record_unexpected_render_failure(render_id, finished)
     )
@@ -2382,8 +2430,14 @@ def _prepare_speech_audio(
 def _run_render(render_id: str) -> None:
     process = None
     public_audio_dir = None
+    cancel_event = None
+    with RENDER_STATE_LOCK:
+        cancel_event = RENDER_CANCEL_EVENTS.get(render_id)
     try:
         render = _get_render(render_id)
+        if cancel_event and cancel_event.is_set():
+            _set_render(render_id, "cancelled", "Render cancelled before it started.")
+            return
         if not render:
             raise ValueError("Render job disappeared before it started.")
         project = get_project(render["project_id"])
@@ -2408,6 +2462,9 @@ def _run_render(render_id: str) -> None:
         )
         if prepared_audio_dir is None:
             public_audio_dir = None
+        if cancel_event and cancel_event.is_set():
+            _set_render(render_id, "cancelled", "Render cancelled during dialogue generation.")
+            return
         # TTS may extend scene durations. Rebuild the frame plan after audio sizing
         # so the displayed/compiled timeline matches the actual spoken audio.
         props["editing_plan"] = build_editing_plan(
@@ -2434,6 +2491,8 @@ def _run_render(render_id: str) -> None:
             errors="replace",
             bufsize=1,
         )
+        with RENDER_STATE_LOCK:
+            RENDER_PROCESSES[render_id] = process
         output_queue: queue.Queue[str | None] = queue.Queue()
 
         def capture_output() -> None:
@@ -2450,6 +2509,18 @@ def _run_render(render_id: str) -> None:
         last_progress = -1
         started = time.monotonic()
         while True:
+            if cancel_event and cancel_event.is_set():
+                if process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait()
+                reader.join(timeout=5)
+                output_path.unlink(missing_ok=True)
+                _set_render(render_id, "cancelled", "Render cancelled by the user.")
+                return
             try:
                 output_line = output_queue.get(timeout=1)
             except queue.Empty:
@@ -2487,6 +2558,10 @@ def _run_render(render_id: str) -> None:
                 "Remotion could not render this project."
                 + (f" Details: {detail}" if detail else " Check the local server log.")
             )
+        if cancel_event and cancel_event.is_set():
+            output_path.unlink(missing_ok=True)
+            _set_render(render_id, "cancelled", "Render cancelled by the user.")
+            return
         if not output_path.is_file() or output_path.stat().st_size < 1024:
             raise StudioError("Remotion finished without producing a valid MP4 file.")
         try:
@@ -2502,6 +2577,10 @@ def _run_render(render_id: str) -> None:
                 "checks": {},
                 "warnings": [f"Automated quality checks unavailable: {qa_error}"],
             }
+        if cancel_event and cancel_event.is_set():
+            output_path.unlink(missing_ok=True)
+            _set_render(render_id, "cancelled", "Render cancelled during quality checks.")
+            return
         _set_render(
             render_id,
             "succeeded",
@@ -2510,9 +2589,16 @@ def _run_render(render_id: str) -> None:
             qa_report=qa_report,
         )
     except (StudioError, MediaAnalysisError, ValueError, OSError, sqlite3.Error) as exc:
-        LOGGER.warning("Video render %s failed: %s", render_id, exc)
-        _set_render(render_id, "failed", "Video rendering failed", error=str(exc))
+        if cancel_event and cancel_event.is_set():
+            LOGGER.info("Video render %s was cancelled.", render_id)
+            _set_render(render_id, "cancelled", "Render cancelled by the user.")
+        else:
+            LOGGER.warning("Video render %s failed: %s", render_id, exc)
+            _set_render(render_id, "failed", "Video rendering failed", error=str(exc))
     finally:
+        with RENDER_STATE_LOCK:
+            RENDER_PROCESSES.pop(render_id, None)
+            RENDER_CANCEL_EVENTS.pop(render_id, None)
         if public_audio_dir and public_audio_dir.is_dir():
             try:
                 shutil.rmtree(public_audio_dir)
@@ -2523,6 +2609,9 @@ def _run_render(render_id: str) -> None:
 def _record_unexpected_render_failure(render_id: str, future: Future) -> None:
     error = future.exception()
     if error is None:
+        return
+    current = _get_render(render_id)
+    if current and current.get("status") == "cancelled":
         return
     LOGGER.error(
         "Unexpected error in video render %s.",
@@ -3519,6 +3608,14 @@ def _validate_glb_file(path: Path, expected_size: int) -> dict:
                 self._json(202, {"job_id": job_id})
                 return
             segments = [unquote(part) for part in path.strip("/").split("/")]
+            if len(segments) == 4 and segments[:2] == ["api", "renders"] and segments[3] == "cancel":
+                render = _cancel_render_job(segments[2])
+                self._json(200, render)
+                return
+            if len(segments) == 4 and segments[:2] == ["api", "renders"] and segments[3] == "retry":
+                render_id = _retry_render_job(segments[2])
+                self._json(202, {"render_id": render_id})
+                return
             if len(segments) == 4 and segments[:2] == ["api", "projects"] and segments[3] == "renders":
                 render_id = _create_render_job(segments[2])
                 self._json(202, {"render_id": render_id})
