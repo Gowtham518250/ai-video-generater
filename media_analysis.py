@@ -65,19 +65,23 @@ def _parse_timecode(value: str) -> float | None:
 
 
 def _sample_frame(ffmpeg: str, path: Path, timestamp: float) -> bytes:
-    result = _run(
-        [
-            ffmpeg, "-hide_banner", "-loglevel", "error",
-            "-ss", f"{timestamp:.3f}", "-i", str(path),
-            "-frames:v", "1", "-vf", "scale=640:640:force_original_aspect_ratio=decrease",
-            "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1",
-        ],
-        timeout=45,
-        label="Reference frame extraction",
-    )
-    if not result.stdout:
+    try:
+        result = subprocess.run(
+            [
+                ffmpeg, "-hide_banner", "-loglevel", "error",
+                "-ss", f"{timestamp:.3f}", "-i", str(path),
+                "-frames:v", "1", "-vf", "scale=640:640:force_original_aspect_ratio=decrease",
+                "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1",
+            ],
+            capture_output=True,
+            timeout=45,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise MediaAnalysisError("Reference frame extraction failed or timed out.") from exc
+    if result.returncode != 0 or not result.stdout:
         raise MediaAnalysisError(f"Could not extract a representative frame at {timestamp:.1f}s.")
-    return result.stdout.encode("latin-1")
+    return result.stdout
 
 
 def analyze_reference_video(path: str | Path) -> dict[str, Any]:
