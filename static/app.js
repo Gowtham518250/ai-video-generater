@@ -455,7 +455,7 @@
     const row = button.closest(".voice-profile-row");
     const speakerInput = $("[data-voice-speaker]", row);
     const settings = {};
-    $("[data-voice-setting]", row).forEach((input) => {
+    $$("[data-voice-setting]", row).forEach((input) => {
       settings[input.dataset.voiceSetting] = Number(input.value);
     });
     const lines = state.project.script.scenes.flatMap((scene) => scene.dialogue || []);
@@ -1121,12 +1121,12 @@
       return scene;
     });
     script.voice_profiles = {};
-    $("[data-voice-speaker]", $("#voice-profiles")).forEach((input) => {
+    $$("[data-voice-speaker]", $("#voice-profiles")).forEach((input) => {
       const speakerId = input.value.trim();
       if (speakerId) script.voice_profiles[input.dataset.voiceSpeaker] = speakerId;
     });
     script.voice_settings = {};
-    $("[data-voice-setting]", $("#voice-profiles")).forEach((input) => {
+    $$("[data-voice-setting]", $("#voice-profiles")).forEach((input) => {
       const speaker = input.dataset.voiceSettingSpeaker;
       if (!script.voice_settings[speaker]) script.voice_settings[speaker] = {};
       script.voice_settings[speaker][input.dataset.voiceSetting] = Number(input.value);
@@ -1242,7 +1242,7 @@
     $("#timeline-view").addEventListener("click", (event) => {
       const segment = event.target.closest("[data-timeline-scene-id]");
       if (!segment) return;
-      const card = $(".scene-card", $("#scene-list")).find((item) => item.dataset.sceneId === segment.dataset.timelineSceneId);
+      const card = $$(".scene-card", $("#scene-list")).find((item) => item.dataset.sceneId === segment.dataset.timelineSceneId);
       card?.scrollIntoView({ behavior: "smooth", block: "center" });
     });
     $("#background-music-volume").addEventListener("input", (event) => {
