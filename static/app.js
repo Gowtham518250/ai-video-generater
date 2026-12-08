@@ -227,6 +227,60 @@
     return wrap;
   }
 
+  function formatMotionCueLines(cues = []) {
+    return cues.map((cue) => [
+      cue.character || "all",
+      cue.action || "talk",
+      cue.dialogue_index ?? "",
+      cue.phase || "during",
+      cue.start_seconds ?? "",
+      cue.duration_seconds ?? "",
+      cue.easing || "ease_in_out",
+      cue.intensity ?? 1,
+    ].join(" | ")).join("\n");
+  }
+
+  function parseMotionCueLines(value) {
+    return value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).map((line, index) => {
+      const columns = line.split("|").map((part) => part.trim());
+      if (columns.length !== 8) {
+        throw new Error(`Motion keyframe ${index + 1} needs 8 columns separated by |.`);
+      }
+      const [character, action, dialogueRaw, phaseRaw, startRaw, durationRaw, easingRaw, intensityRaw] = columns;
+      if (!character || !action) throw new Error(`Motion keyframe ${index + 1} needs a character and action.`);
+      const dialogueIndex = dialogueRaw === "" ? null : Number(dialogueRaw);
+      if (dialogueIndex !== null && (!Number.isInteger(dialogueIndex) || dialogueIndex < 0)) {
+        throw new Error(`Motion keyframe ${index + 1} dialogue index must be a zero-based integer or blank.`);
+      }
+      const explicitStart = startRaw !== "";
+      const explicitDuration = durationRaw !== "";
+      if (explicitStart !== explicitDuration) {
+        throw new Error(`Motion keyframe ${index + 1} needs both start and duration, or leave both blank.`);
+      }
+      const startSeconds = explicitStart ? Number(startRaw) : null;
+      const durationSeconds = explicitDuration ? Number(durationRaw) : null;
+      const intensity = intensityRaw === "" ? 1 : Number(intensityRaw);
+      if (explicitStart && (!Number.isFinite(startSeconds) || startSeconds < 0)) {
+        throw new Error(`Motion keyframe ${index + 1} start time must be zero or greater.`);
+      }
+      if (explicitDuration && (!Number.isFinite(durationSeconds) || durationSeconds < 0.1)) {
+        throw new Error(`Motion keyframe ${index + 1} duration must be at least 0.1 seconds.`);
+      }
+      if (!Number.isFinite(intensity) || intensity < 0.2 || intensity > 2) {
+        throw new Error(`Motion keyframe ${index + 1} intensity must be between 0.2 and 2.0.`);
+      }
+      return {
+        character,
+        action,
+        dialogue_index: dialogueIndex,
+        phase: phaseRaw || "during",
+        easing: easingRaw || "ease_in_out",
+        intensity,
+        ...(explicitStart ? { start_seconds: startSeconds, duration_seconds: durationSeconds } : {}),
+      };
+    });
+  }
+
   function renderScene(scene, index) {
     const card = node("article", "scene-card");
     card.dataset.sceneIndex = String(index);
@@ -259,6 +313,11 @@
       field("Dialogue — one line per speaker (Name: words)", scene.dialogue.map((line) => `${line.speaker}: ${line.text}`).join("\n"), { key: "dialogue", multiline: true }),
       field("Visual direction", scene.visual_instructions, { key: "visual_instructions", multiline: true }),
       field("Camera direction", scene.camera, { key: "camera", multiline: true }),
+      field(
+        "Motion keyframes — Character | action | dialogue index | phase | start sec | duration sec | easing | intensity",
+        formatMotionCueLines(scene.motion_cues || []),
+        { key: "motion_cues", multiline: true },
+      ),
       field("Story beat / editing intent", scene.editing_intent || "neutral", {
         key: "editing_intent",
         options: ["hook", "setup", "explanation", "action", "reveal", "emotional", "comedy", "ending", "neutral"],
@@ -1193,6 +1252,7 @@
       ]);
       if (previousMotionSource !== updatedMotionSource) scene.motion_cues = [];
       if (previousEnvironmentSource !== updatedEnvironmentSource) scene.environment_elements = [];
+      scene.motion_cues = parseMotionCueLines(values.motion_cues || "");
       scene.camera = values.camera.trim();
       scene.editing_intent = values.editing_intent;
       scene.emotional_tone = values.emotional_tone;
