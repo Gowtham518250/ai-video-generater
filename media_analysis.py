@@ -313,7 +313,12 @@ def probe_media_asset(path: str | Path) -> dict[str, Any]:
     }
 
 
-def inspect_rendered_video(path: str | Path, expected_duration: float | None = None) -> dict[str, Any]:
+def inspect_rendered_video(
+    path: str | Path,
+    expected_duration: float | None = None,
+    expected_width: int = 1080,
+    expected_height: int = 1920,
+) -> dict[str, Any]:
     """Check final MP4 structure and flag common black/silent-output problems."""
     video_path = Path(path).resolve()
     ffprobe = _binary("ffprobe")
@@ -332,18 +337,28 @@ def inspect_rendered_video(path: str | Path, expected_duration: float | None = N
     video_stream = next((item for item in streams if item.get("codec_type") == "video"), None)
     audio_stream = next((item for item in streams if item.get("codec_type") == "audio"), None)
     duration = _parse_timecode(data.get("format", {}).get("duration"))
+    width = int(video_stream.get("width") or 0) if video_stream else 0
+    height = int(video_stream.get("height") or 0) if video_stream else 0
+    duration_matches = (
+        expected_duration is None
+        or (duration is not None and abs(duration - expected_duration) <= max(2.0, expected_duration * 0.08))
+    )
     checks = {
         "file_exists": video_path.is_file(),
         "file_nonempty": video_path.is_file() and video_path.stat().st_size >= 1024,
         "video_stream": video_stream is not None,
         "positive_duration": duration is not None and duration > 0,
         "h264_video": bool(video_stream and video_stream.get("codec_name") == "h264"),
+        "resolution_match": bool(width == expected_width and height == expected_height),
+        "duration_match": duration_matches,
     }
     warnings = []
     if not audio_stream:
         warnings.append("No audio stream was detected in the rendered MP4.")
-    if duration is not None and expected_duration and abs(duration - expected_duration) > max(2.0, expected_duration * 0.08):
+    if not duration_matches:
         warnings.append("Rendered duration differs noticeably from the planned duration.")
+    if video_stream and not checks["resolution_match"]:
+        warnings.append(f"Rendered dimensions are {width}×{height}; expected {expected_width}×{expected_height}.")
 
     black_segments = []
     black_result = _run(
@@ -367,14 +382,60 @@ def inspect_rendered_video(path: str | Path, expected_duration: float | None = N
     if black_segments:
         warnings.append(f"Detected {len(black_segments)} black segment(s) lasting at least 0.75 seconds.")
 
+    audio_silence_segments = []
+    mean_audio_volume_db = None
+    if audio_stream:
+        audio_result = _run(
+            [
+                ffmpeg, "-hide_banner", "-i", str(video_path),
+                "-vn", "-af", "silencedetect=noise=-45dB:d=1.0,volumedetect",
+                "-f", "null", "-",
+            ],
+            timeout=180,
+            label="Rendered audio quality validation",
+        )
+        mean_match = re.search(r"mean_volume:\s*(-?[0-9.]+)\s*dB", audio_result.stderr)
+        if mean_match:
+            mean_audio_volume_db = float(mean_match.group(1))
+        silence_start = None
+        for line in audio_result.stderr.splitlines():
+            start_match = re.search(r"silence_start:\s*([0-9.]+)", line)
+            end_match = re.search(r"silence_end:\s*([0-9.]+)", line)
+            if start_match:
+                silence_start = float(start_match.group(1))
+            if end_match and silence_start is not None:
+                silence_end = float(end_match.group(1))
+                if silence_end > silence_start:
+                    audio_silence_segments.append({
+                        "start_seconds": round(silence_start, 3),
+                        "end_seconds": round(silence_end, 3),
+                        "duration_seconds": round(silence_end - silence_start, 3),
+                    })
+                silence_start = None
+        if silence_start is not None and duration is not None and duration > silence_start:
+            audio_silence_segments.append({
+                "start_seconds": round(silence_start, 3),
+                "end_seconds": round(duration, 3),
+                "duration_seconds": round(duration - silence_start, 3),
+            })
+        audio_silence_segments = audio_silence_segments[:100]
+        if mean_audio_volume_db is not None and mean_audio_volume_db <= -55:
+            warnings.append("The rendered audio track is extremely quiet; check voice and music levels.")
+        long_silences = [segment for segment in audio_silence_segments if segment["duration_seconds"] >= 2.5]
+        if long_silences:
+            warnings.append(f"Detected {len(long_silences)} long silent audio section(s) of at least 2.5 seconds.")
+
     return {
         "ok": all(checks.values()),
         "checks": checks,
         "duration_seconds": round(duration, 3) if duration is not None else None,
-        "width": int(video_stream.get("width") or 0) if video_stream else None,
-        "height": int(video_stream.get("height") or 0) if video_stream else None,
+        "width": width or None,
+        "height": height or None,
+        "aspect_ratio": round(width / height, 4) if height else None,
         "fps": _ratio(video_stream.get("r_frame_rate")) if video_stream else None,
         "audio_present": audio_stream is not None,
+        "mean_audio_volume_db": mean_audio_volume_db,
+        "audio_silence_segments": audio_silence_segments,
         "black_segments": black_segments[:100],
         "warnings": warnings,
     }

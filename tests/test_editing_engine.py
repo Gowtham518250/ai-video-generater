@@ -131,5 +131,42 @@ class EditingEngineTests(unittest.TestCase):
             validate_editing_plan(plan, 1)
 
 
+
+
+class ReferenceShotGuidanceTests(unittest.TestCase):
+    def test_shot_observations_guide_auto_framing_and_camera(self):
+        scenes = [scene("one", 4, title="Intro", action="Mira explains the topic")]
+        profile = {
+            "reference_duration_seconds": 12.0,
+            "shot_observations": [{
+                "timestamp_seconds": 6.0,
+                "shot_size": "wide",
+                "camera_movement": "pan_left",
+                "visual_summary": "Wide establishing shot.",
+            }],
+        }
+        planned = build_editing_plan(scenes, reference_profile=profile)["scenes"][0]
+        self.assertEqual(planned["shot_type"], "wide")
+        self.assertEqual(planned["camera_motion"], "pan_left")
+        self.assertIn("Reference shot at 6.0s", planned["rationale"])
+
+    def test_manual_scene_preferences_override_reference_observations(self):
+        scenes = [scene("one", 4, title="Intro", action="Mira explains the topic")]
+        scenes[0]["shot_preference"] = "close_up"
+        scenes[0]["camera_preference"] = "static"
+        profile = {
+            "reference_duration_seconds": 12.0,
+            "shot_observations": [{
+                "timestamp_seconds": 6.0,
+                "shot_size": "wide",
+                "camera_movement": "pan_left",
+                "visual_summary": "Wide establishing shot.",
+            }],
+        }
+        planned = build_editing_plan(scenes, reference_profile=profile)["scenes"][0]
+        self.assertEqual(planned["shot_type"], "close_up")
+        self.assertEqual(planned["camera_motion"], "static")
+
+
 if __name__ == "__main__":
     unittest.main()

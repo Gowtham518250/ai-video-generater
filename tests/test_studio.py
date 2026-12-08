@@ -1151,5 +1151,52 @@ class ImportedMediaUploadProbeTests(unittest.TestCase):
         self.assertEqual(metadata["fps"], 30.0)
 
 
+
+
+class ReferenceShotSamplingTests(unittest.TestCase):
+    def test_sampler_uses_detected_shot_midpoints(self):
+        from media_analysis import select_reference_sample_times
+        self.assertEqual(select_reference_sample_times(30.0, [5.0, 10.0]), [2.5, 7.5, 20.0])
+
+    def test_sampler_caps_many_short_shots(self):
+        from media_analysis import select_reference_sample_times
+        timestamps = select_reference_sample_times(41.0, [float(value) for value in range(1, 40)], max_samples=12)
+        self.assertEqual(len(timestamps), 12)
+        self.assertEqual(timestamps, sorted(timestamps))
+        self.assertTrue(all(0 < timestamp < 41 for timestamp in timestamps))
+
+
+class RenderOutputQualityTests(unittest.TestCase):
+    def test_quality_report_checks_resolution_loudness_and_silence(self):
+        from media_analysis import inspect_rendered_video
+        import media_analysis
+        import subprocess
+        probe = json.dumps({
+            "format": {"duration": "8.0"},
+            "streams": [
+                {"codec_type": "video", "codec_name": "h264", "width": 1080, "height": 1920, "r_frame_rate": "30/1"},
+                {"codec_type": "audio", "codec_name": "aac"},
+            ],
+        })
+        with tempfile.NamedTemporaryFile(suffix=".mp4") as output:
+            output.write(b"x" * 2048)
+            output.flush()
+            mocked_runs = [
+                subprocess.CompletedProcess([], 0, probe, ""),
+                subprocess.CompletedProcess([], 0, "", ""),
+                subprocess.CompletedProcess([], 0, "", "mean_volume: -14.0 dB\nsilence_start: 1.0\nsilence_end: 4.0\n"),
+            ]
+            with (
+                patch.object(media_analysis, "_binary", side_effect=["ffprobe", "ffmpeg"]),
+                patch.object(media_analysis, "_run", side_effect=mocked_runs),
+            ):
+                report = inspect_rendered_video(output.name, expected_duration=8.0)
+        self.assertTrue(report["checks"]["resolution_match"])
+        self.assertTrue(report["checks"]["duration_match"])
+        self.assertEqual(report["mean_audio_volume_db"], -14.0)
+        self.assertEqual(report["audio_silence_segments"][0]["duration_seconds"], 3.0)
+        self.assertTrue(any("silent audio section" in warning for warning in report["warnings"]))
+
+
 if __name__ == "__main__":
     unittest.main()

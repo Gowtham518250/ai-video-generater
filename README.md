@@ -96,11 +96,11 @@ The timeline UI supports drag-and-drop and button-based scene reordering, and di
 - Uploaded GLB files are saved in a shared character-model library and can be assigned to matching character names across projects. The server checks the GLB 2.0 header, JSON chunk, mesh accessors, binary buffers and external asset references before accepting a file.
 - GLB files can include Blender-exported meshes, materials, skeletons and animation clips. Matching clip names (walk, run, dance, fight, talk, wave, jump, celebrate or idle) are played against scene motion cues; if no clip name matches, the first embedded clip is used. This is clip-name matching, not automatic motion retargeting or facial performance capture.
 - Imported rig clips do not yet map mouth visemes. The audio-envelope mouth motion remains approximate and is used by procedural characters.
-- Imported per-scene MP4s are used as muted visual layers; dialogue, narration, per-scene sound effects/ambience and background music are composed by Remotion.
+- Imported per-scene MP4s are trimmed and composed by Remotion as visual layers; embedded audio can optionally be enabled with independent fades and volume. Scene SFX/ambience, generated dialogue and background music are separately mixed.
 - No external generative video service is called automatically. A later provider adapter can be added without replacing the timeline compiler.
-- Reference analysis requires FFmpeg/FFprobe on PATH and accepts MP4 files up to 200 MB and 15 minutes.
+- Reference analysis requires FFmpeg/FFprobe on PATH and accepts MP4 files up to 200 MB and 15 minutes. It detects shot changes, samples up to 12 representative shot frames, asks Groq vision for timestamped shot size/camera/visual notes, and uses those notes as automatic-only framing guidance; it does not recover the source video's original edit timeline.
 - Sarvam voice preview and final voice rendering require a working Sarvam API key, supported language and valid speaker ID.
-- Automated render QA checks MP4 structure, H.264 video stream, duration, audio presence and long black segments. It cannot guarantee semantic correctness, storytelling quality or exact lip synchronization.
+- Automated render QA checks MP4 structure, H.264, target 1080×1920 resolution, duration, audio presence/loudness, long silent sections and black segments. It cannot guarantee semantic correctness, storytelling quality or exact lip synchronization.
 
 ## Data and privacy
 

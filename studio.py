@@ -342,16 +342,23 @@ def _post_groq_vision(report: dict, frames: list[dict]) -> dict:
             "pacing (fast|medium|slow), caption_style (minimal|kinetic|standard|none), "
             "color_treatment (natural|cinematic|high_contrast|vibrant|warm|cool), "
             "effect_density (low|medium|high), confidence (0..1), observations "
-            "(up to 6 short strings). Be conservative when evidence is limited.\n\n"
+            "(up to 6 short strings), and shot_observations (up to 12 objects, one per "
+            "provided sample). Each shot_observation must include timestamp_seconds, "
+            "shot_size (wide|medium|close_up|insert|unknown), camera_movement "
+            "(static|pan_left|pan_right|push_in|pull_out|tracking|handheld|unknown), "
+            "and visual_summary (short factual description). Use the exact sample timestamp. "
+            "Do not invent objects, actions or camera motion not visible in the image. "
+            "Be conservative when evidence is limited.\n\n"
             + json.dumps(report, ensure_ascii=False)
         ),
     }]
-    for frame in frames[:3]:
+    for frame in frames[:12]:
+        content.append({"type": "text", "text": frame["label"]})
         content.append({"type": "image_url", "image_url": {"url": frame["data_url"]}})
     payload = json.dumps({
         "model": model,
         "temperature": 0.2,
-        "max_tokens": 1400,
+        "max_tokens": 2400,
         "response_format": {"type": "json_object"},
         "messages": [
             {"role": "system", "content": "You are a careful video editing analyst. Separate observation from inference."},
@@ -423,6 +430,47 @@ def _post_groq_vision(report: dict, frames: list[dict]) -> dict:
         raise StudioError("Groq vision analysis returned invalid observations.")
     clean["confidence"] = round(float(confidence), 2)
     clean["observations"] = observations
+    available_times = [
+        float(frame["timestamp_seconds"])
+        for frame in frames[:12]
+        if isinstance(frame, dict)
+        and isinstance(frame.get("timestamp_seconds"), (int, float))
+        and not isinstance(frame.get("timestamp_seconds"), bool)
+    ]
+    raw_shots = profile.get("shot_observations", [])
+    if not isinstance(raw_shots, list) or len(raw_shots) > 12:
+        raise StudioError("Groq vision analysis returned an invalid shot observation list.")
+    shot_sizes = {"wide", "medium", "close_up", "insert", "unknown"}
+    camera_moves = {"static", "pan_left", "pan_right", "push_in", "pull_out", "tracking", "handheld", "unknown"}
+    clean_shots = []
+    for item in raw_shots:
+        if not isinstance(item, dict):
+            raise StudioError("Groq vision analysis returned an invalid shot observation.")
+        timestamp = item.get("timestamp_seconds")
+        if isinstance(timestamp, bool) or not isinstance(timestamp, (int, float)) or not math.isfinite(timestamp):
+            raise StudioError("Groq vision analysis returned an invalid shot timestamp.")
+        if not available_times:
+            continue
+        nearest = min(available_times, key=lambda value: abs(value - float(timestamp)))
+        if abs(nearest - float(timestamp)) > 1.5:
+            raise StudioError("Groq vision analysis returned a timestamp outside the sampled frames.")
+        shot_size = item.get("shot_size", "unknown")
+        camera_movement = item.get("camera_movement", "unknown")
+        visual_summary = item.get("visual_summary", "")
+        if shot_size not in shot_sizes or camera_movement not in camera_moves:
+            raise StudioError("Groq vision analysis returned an unsupported shot observation.")
+        if not isinstance(visual_summary, str) or len(visual_summary) > 220:
+            raise StudioError("Groq vision analysis returned an invalid shot summary.")
+        clean_shots.append({
+            "timestamp_seconds": round(nearest, 3),
+            "shot_size": shot_size,
+            "camera_movement": camera_movement,
+            "visual_summary": visual_summary.strip(),
+        })
+    clean["shot_observations"] = clean_shots
+    reference_duration = report.get("metadata", {}).get("duration_seconds")
+    if isinstance(reference_duration, (int, float)) and not isinstance(reference_duration, bool) and math.isfinite(reference_duration) and reference_duration > 0:
+        clean["reference_duration_seconds"] = round(float(reference_duration), 3)
     return clean
 
 
@@ -2445,6 +2493,8 @@ def _run_render(render_id: str) -> None:
             qa_report = inspect_rendered_video(
                 output_path,
                 expected_duration=props.get("estimated_duration_seconds"),
+                expected_width=1080,
+                expected_height=1920,
             )
         except MediaAnalysisError as qa_error:
             qa_report = {
