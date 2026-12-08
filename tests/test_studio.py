@@ -1005,7 +1005,7 @@ class ProjectPersistenceTests(unittest.TestCase):
 
     def test_range_video_route_streams_saved_mp4(self):
         project_id = self.create_project()
-        render_id = "render-test"
+        render_id = "a" * 32
         output_filename = f"story_{render_id}.mp4"
         video_bytes = b"0123456789" * 200
         studio.RENDER_OUTPUT_DIR.mkdir(parents=True)
