@@ -540,3 +540,15 @@ button.timeline-segment:hover { border-color: var(--accent); color: var(--text);
   .character-model-assignment { width: 100%; }
   .character-model-select { width: 100%; }
 }
+
+
+.timeline-motion {
+  border-color: rgba(177,166,255,.38);
+  background: rgba(177,166,255,.15);
+  color: var(--text-soft);
+}
+.timeline-sfx {
+  border-color: rgba(112,202,216,.32);
+  background: rgba(112,202,216,.12);
+  color: var(--text-soft);
+}
