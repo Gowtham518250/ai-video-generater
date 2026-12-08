@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "render": "node render.mjs"
+    "render": "node render.mjs",
+    "check": "node check.mjs"
   },
   "dependencies": {
     "@react-three/fiber": "8.18.0",
