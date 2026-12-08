@@ -113,6 +113,7 @@ def build_editing_plan(
     scenes: list[dict[str, Any]],
     fps: int = FPS_DEFAULT,
     style: str = "cinematic_documentary",
+    reference_profile: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Create explainable, content-aware shot and camera decisions for every scene.
 
@@ -143,6 +144,28 @@ def build_editing_plan(
         shot = _shot_type(scene, source, emotion)
         motion, zoom = _camera_motion(emotion, source, style, index, shot)
         transition = _transition(emotion, index, style)
+
+        # Reference style is a bounded influence, never an unconditional effect script.
+        profile = reference_profile if isinstance(reference_profile, dict) else {}
+        shot_bias = profile.get("shot_bias")
+        camera_bias = profile.get("camera_bias")
+        transition_bias = profile.get("transition_bias")
+        if shot == "medium" and shot_bias == "wide" and _WIDE.search(source):
+            shot = "wide"
+        elif shot == "medium" and shot_bias == "close_up" and emotion in {"comedic", "emotional", "suspense"}:
+            shot = "close_up"
+        if emotion not in {"action", "comedic"}:
+            if camera_bias == "static" and emotion in {"informative", "neutral"}:
+                motion, zoom = "static", 1.0
+            elif camera_bias == "slow_push" and emotion in {"informative", "emotional", "neutral"}:
+                motion, zoom = "slow_push_in", min(1.12, max(1.05, zoom))
+            elif camera_bias == "dynamic" and emotion in {"emotional", "suspense"}:
+                motion, zoom = "push_in", min(1.18, max(1.08, zoom))
+        if index > 0 and emotion != "action":
+            if transition_bias == "cut":
+                transition = "cut"
+            elif transition_bias == "fade":
+                transition = "fade"
         focus = "object" if shot == "insert" else "environment" if shot == "wide" else "character"
         rationale = {
             "comedic": "Use a reaction-focused close shot to land the comic beat.",
