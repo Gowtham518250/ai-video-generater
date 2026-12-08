@@ -1,0 +1,90 @@
+import unittest
+
+from editing_engine import build_editing_plan, validate_editing_plan
+
+
+def scene(scene_id, duration, *, title="", action="", dialogue=None, characters=None, location=""):
+    return {
+        "id": scene_id,
+        "title": title,
+        "description": title,
+        "location": location,
+        "characters": characters or ["Pappu"],
+        "action": action,
+        "dialogue": dialogue or [],
+        "visual_instructions": action or title,
+        "camera": "",
+        "sound_effects": [],
+        "music_cue": "",
+        "duration_seconds": duration,
+    }
+
+
+class EditingEngineTests(unittest.TestCase):
+    def test_creates_contiguous_frame_based_timeline_using_remotion_ceil_rounding(self):
+        plan = build_editing_plan(
+            [scene("one", 1.01), scene("two", 2.001)],
+            fps=30,
+        )
+        self.assertEqual(plan["scenes"][0]["duration_frames"], 31)
+        self.assertEqual(plan["scenes"][1]["start_frame"], 31)
+        self.assertEqual(plan["scenes"][1]["duration_frames"], 61)
+        self.assertEqual(plan["total_frames"], 92)
+        self.assertEqual(plan["scenes"][-1]["end_frame"], 92)
+
+    def test_detects_comedy_and_uses_reaction_framing(self):
+        plan = build_editing_plan(
+            [scene(
+                "funny",
+                4,
+                title="A funny joke",
+                action="Pappu laughs at a silly joke.",
+                dialogue=[{"speaker": "Pappu", "text": "That was ridiculous!", "emotion": "playful"}],
+            )]
+        )
+        item = plan["scenes"][0]
+        self.assertEqual(item["emotion"], "comedic")
+        self.assertEqual(item["shot_type"], "insert")
+        self.assertEqual(item["camera_motion"], "push_in")
+
+    def test_detects_action_and_selects_tracking_camera(self):
+        plan = build_editing_plan(
+            [scene("action", 3, title="The chase", action="Pappu runs and escapes through the street.")]
+        , style="dynamic_social")
+        item = plan["scenes"][0]
+        self.assertEqual(item["emotion"], "action")
+        self.assertEqual(item["camera_motion"], "tracking")
+        self.assertEqual(item["transition_in"], "fade")
+
+    def test_uses_stable_framing_for_informative_documentary_scenes(self):
+        plan = build_editing_plan(
+            [scene(
+                "facts",
+                8,
+                title="Data center electricity",
+                action="Explain how servers use electricity and data center power demand.",
+            )]
+        )
+        item = plan["scenes"][0]
+        self.assertEqual(item["emotion"], "informative")
+        self.assertEqual(item["camera_motion"], "static")
+        self.assertIn("documentary framing", item["rationale"])
+
+    def test_rejects_timeline_gap_or_overlap(self):
+        plan = build_editing_plan([scene("one", 2), scene("two", 2)])
+        plan["scenes"][1]["start_frame"] += 1
+        plan["scenes"][1]["end_frame"] += 1
+        with self.assertRaisesRegex(ValueError, "gap or overlap"):
+            validate_editing_plan(plan, 2)
+
+    def test_rejects_invalid_zoom_and_style(self):
+        with self.assertRaisesRegex(ValueError, "editing style"):
+            build_editing_plan([scene("one", 2)], style="random")
+        plan = build_editing_plan([scene("one", 2)])
+        plan["scenes"][0]["zoom"] = 9
+        with self.assertRaisesRegex(ValueError, "zoom"):
+            validate_editing_plan(plan, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
