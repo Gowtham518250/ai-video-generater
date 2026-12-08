@@ -74,7 +74,7 @@ The server intentionally binds to localhost only.
 5. Assign Sarvam speaker IDs and tune pace, pitch, loudness and expressiveness per character. Use **Preview** to listen before rendering.
 6. Optionally upload an MP3/WAV background music bed.
 7. Optionally attach a per-scene MP3/WAV sound effect or ambience clip, and set its start offset and volume.
-8. For 3D projects, optionally import a self-contained GLB model per character. Embedded clips with matching names can drive scene movement.
+8. For 3D projects, optionally upload a self-contained GLB once into the shared character library, then assign it to matching characters in any project. Embedded clips with matching names can drive scene movement.
 9. Optionally upload an edited MP4 reference. FFmpeg measures dimensions, duration, frame rate, shot changes, cut pace and audio silence. Groq vision inspects up to three sampled frames and infers a broad reusable editing profile.
 10. Review and reorder scenes in the frame-based scene timeline.
 11. Optionally import a separate MP4 clip into an individual scene.
@@ -83,7 +83,7 @@ The server intentionally binds to localhost only.
 
 ## Editing and timeline engine
 
-The deterministic editing planner considers screenplay actions, dialogue emotion, scene text, structured multilingual scene intent, explicit shot/camera preferences and an optional reference style profile. It generates a validated frame-based plan containing shot size, camera motion, bounded zoom, transition type and a short rationale. Groq is prompted to classify scene intent separately from the selected dialogue language, so Telugu and other non-English scripts can still drive the same editing controls.
+The deterministic editing planner considers screenplay actions, dialogue emotion, scene text, structured multilingual scene intent, explicit shot/camera preferences and an optional reference style profile. It generates a validated frame-based plan containing shot size, camera motion, bounded zoom, transition type and a short rationale. Each scene exposes intent, emotional tone, shot size, camera movement and transition overrides. Groq is prompted to classify scene intent separately from the selected dialogue language, so Telugu and other non-English scripts can still drive the same editing controls. The reference profile also guides scene color treatment and subtitle presentation: captions can use standard, minimal or kinetic styling, or be hidden.
 
 The reference analyzer does **not** recover an original editor's exact keyframes, layers, plugins, font files or project timeline. It estimates broad patterns from media statistics and a small number of sampled images. Use the profile as style guidance, not an exact reconstruction.
 
@@ -93,7 +93,8 @@ The timeline UI currently supports scene reordering and shows scene-video, dialo
 
 - Stick-figure output is a procedural 2D animation. When Sarvam audio is present, its RMS amplitude envelope drives approximate mouth opening/closing; this is not phoneme/viseme lip-sync.
 - 3D output is currently procedural Three.js geometry with stylized character-specific details for names such as Pappu/Panda and Tiger/Seth. Dialogue audio envelopes also drive approximate 3D mouth motion.
-- Uploaded GLB files can include Blender-exported meshes, materials, skeletons and animation clips. Matching clip names (walk, run, dance, fight, talk, wave, jump, celebrate or idle) are played against scene motion cues; if no clip name matches, the first embedded clip is used. This is clip-name matching, not automatic motion retargeting or facial performance capture.
+- Uploaded GLB files are saved in a shared character-model library and can be assigned to matching character names across projects. The server checks the GLB 2.0 header, JSON chunk, mesh accessors, binary buffers and external asset references before accepting a file.
+- GLB files can include Blender-exported meshes, materials, skeletons and animation clips. Matching clip names (walk, run, dance, fight, talk, wave, jump, celebrate or idle) are played against scene motion cues; if no clip name matches, the first embedded clip is used. This is clip-name matching, not automatic motion retargeting or facial performance capture.
 - Imported rig clips do not yet map mouth visemes. The audio-envelope mouth motion remains approximate and is used by procedural characters.
 - Imported per-scene MP4s are used as muted visual layers; dialogue, narration, per-scene sound effects/ambience and background music are composed by Remotion.
 - No external generative video service is called automatically. A later provider adapter can be added without replacing the timeline compiler.
@@ -103,7 +104,7 @@ The timeline UI currently supports scene reordering and shows scene-video, dialo
 
 ## Data and privacy
 
-Projects, jobs, reference profiles and render records are stored in `data\\studio.sqlite3`. Uploaded assets, cached TTS files and rendered MP4s are stored beneath `data\\` and the Remotion `renderer/public\\` asset folder. These directories are excluded from version control.
+Projects, jobs, reference profiles, render records and the shared character-model library index are stored in `data\\studio.sqlite3`. Uploaded assets, shared GLB files, per-project audio/video files, cached TTS files and rendered MP4s are stored beneath `data\\` and the Remotion `renderer/public\\` asset folder. These directories are excluded from version control.
 
 The app is designed for localhost use and uses a per-session local request token. Do not expose the local server to a public network without adding authentication, authorization, TLS, rate limiting and a proper deployment architecture.
 
