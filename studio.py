@@ -2427,11 +2427,73 @@ class RequestHandler(BaseHTTPRequestHandler):
                 LOGGER.exception("Scene clip upload failed for project %s scene %s.", project_id, scene_index)
                 self._error(500, str(exc) if isinstance(exc, StudioError) else "The scene video could not be saved.")
 
+
+    def _upload_reference_video(self, project_id: str) -> None:
+        project = get_project(project_id)
+        if not project:
+            self._error(404, "Project not found.")
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            self._error(400, "Invalid reference video upload size.")
+            return
+        if length < 12 or length > MAX_SCENE_CLIP_BYTES:
+            self._error(413, "Reference videos must be between 12 bytes and 200 MB.")
+            return
+        content_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+        if content_type not in {"video/mp4", "application/octet-stream"}:
+            self._error(415, "Upload an MP4 reference video.")
+            return
+
+        reference_id = uuid.uuid4().hex
+        relative = "reference_videos/" + project_id + "/" + reference_id + ".mp4"
+        root = DATA_DIR.resolve()
+        destination = (root / relative).resolve()
+        if not destination.is_relative_to(root):
+            self._error(400, "Invalid reference video destination.")
+            return
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        temporary = destination.with_name(destination.name + ".upload")
+        remaining = length
+        header = bytearray()
+        try:
+            with temporary.open("wb") as output:
+                while remaining:
+                    chunk = self.rfile.read(min(1024 * 1024, remaining))
+                    if not chunk:
+                        raise ValueError("Reference upload ended before all bytes were received.")
+                    if len(header) < 12:
+                        header.extend(chunk[: 12 - len(header)])
+                    output.write(chunk)
+                    remaining -= len(chunk)
+            if len(header) < 12 or header[4:8] != b"ftyp":
+                raise ValueError("The uploaded file is not a valid MP4 video.")
+            temporary.replace(destination)
+            _set_reference_record(project_id, relative, "queued")
+            job_id = _new_job("analyze_reference", {"relative_path": relative}, project_id)
+            self._json(202, {"job_id": job_id, "project_id": project_id})
+        except (OSError, ValueError, sqlite3.Error, StudioError) as exc:
+            temporary.unlink(missing_ok=True)
+            if isinstance(exc, ValueError):
+                self._error(400, str(exc))
+            else:
+                LOGGER.exception("Reference video upload failed for project %s.", project_id)
+                self._error(500, str(exc) if isinstance(exc, StudioError) else "The reference video could not be saved.")
+
     def do_POST(self) -> None:
         if not self._authorized():
             return
         path = urlsplit(self.path).path
         try:
+            reference_segments = [unquote(part) for part in path.strip("/").split("/")]
+            if (
+                len(reference_segments) == 4
+                and reference_segments[:2] == ["api", "projects"]
+                and reference_segments[3] == "reference"
+            ):
+                self._upload_reference_video(reference_segments[2])
+                return
             upload_segments = [unquote(part) for part in path.strip("/").split("/")]
             if (
                 len(upload_segments) == 6
