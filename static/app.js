@@ -1460,7 +1460,7 @@
       if (!target || target.dataset.sceneId === state.draggingSceneId) return;
       event.preventDefault();
       const list = $("#scene-list");
-      const dragging = $(".scene-card", list).find((card) => card.dataset.sceneId === state.draggingSceneId);
+      const dragging = $$(".scene-card", list).find((card) => card.dataset.sceneId === state.draggingSceneId);
       if (!dragging) return;
       const bounds = target.getBoundingClientRect();
       const insertAfter = event.clientY > bounds.top + bounds.height / 2;
