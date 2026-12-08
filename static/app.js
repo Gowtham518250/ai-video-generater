@@ -537,7 +537,7 @@
     if (!root) return;
     root.replaceChildren();
     if (project.animation_style !== "3d") {
-      root.append(node("p", "field-hint", "Switch this project to 3D animation to use imported GLB character models."));
+      root.append(node("p", "field-hint", "Switch this project to 3D animation to assign imported character models."));
       return;
     }
     const names = new Set();
@@ -547,26 +547,86 @@
       }
     }
     const assigned = project.script.character_models || {};
+    const library = project.character_library || [];
     if (!names.size) {
-      root.append(node("p", "empty-copy", "Add character names to scenes to import GLB models."));
+      root.append(node("p", "empty-copy", "Add character names to scenes to assign 3D models."));
       return;
     }
     for (const name of names) {
       const row = node("article", "character-model-row");
       const details = node("div", "character-model-details");
+      const current = assigned[name];
+      const currentAsset = library.find((asset) => asset.relative_path === current);
       details.append(
         node("strong", "", name),
-        node("p", "field-hint", assigned[name] ? "Custom GLB assigned. Compatible embedded motion clips are matched automatically." : "Using the procedural Three.js character until a model is imported."),
+        node(
+          "p",
+          "field-hint",
+          current
+            ? currentAsset
+              ? `Shared GLB assigned · ${currentAsset.metadata?.animation_count || 0} embedded animation clip(s).`
+              : "A project GLB is assigned; it is not yet in the shared library."
+            : "Using the procedural Three.js character until a model is assigned.",
+        ),
       );
-      const label = node("label", "button button-secondary small-button", assigned[name] ? "Replace GLB model" : "Import GLB model");
+      row.append(details);
+
+      if (library.length) {
+        const assignment = node("div", "character-model-assignment");
+        const select = node("select", "text-input character-model-select");
+        select.dataset.characterModelSelect = name;
+        const emptyOption = node("option");
+        emptyOption.value = "";
+        emptyOption.textContent = "Choose from shared library…";
+        select.append(emptyOption);
+        for (const asset of library) {
+          const option = node("option");
+          option.value = asset.id;
+          const clipCount = Number(asset.metadata?.animation_count) || 0;
+          option.textContent = `${asset.display_name} · ${clipCount} clip(s)`;
+          select.append(option);
+        }
+        if (currentAsset) select.value = currentAsset.id;
+        const assign = node("button", "button button-secondary small-button", "Assign model");
+        assign.type = "button";
+        assign.dataset.assignCharacterModel = name;
+        assignment.append(select, assign);
+        row.append(assignment);
+      } else {
+        row.append(node("p", "field-hint", "Your shared character library is empty. Upload a GLB below to add the first model."));
+      }
+
+      const label = node("label", "button button-secondary small-button", "Upload new GLB");
       const input = node("input");
       input.type = "file";
       input.accept = ".glb,model/gltf-binary";
       input.hidden = true;
       input.dataset.uploadCharacterModel = name;
       label.append(input);
-      row.append(details, label);
+      row.append(label);
       root.append(row);
+    }
+  }
+
+  async function assignCharacterModel(button) {
+    if (!state.project) throw new Error("Open a project before assigning a 3D model.");
+    const characterName = button.dataset.assignCharacterModel;
+    const row = button.closest(".character-model-row");
+    const select = $(".character-model-select", row);
+    if (!select?.value) throw new Error("Choose a model from the shared library first.");
+    button.disabled = true;
+    try {
+      const updated = await api(
+        `/api/projects/${encodeURIComponent(state.project.id)}/characters/${encodeURIComponent(characterName)}/model/assign`,
+        {
+          method: "POST",
+          body: JSON.stringify({ asset_id: select.value }),
+        },
+      );
+      renderProject(updated);
+      showEditorMessage(`Shared GLB assigned to ${characterName}.`, "success");
+    } finally {
+      button.disabled = false;
     }
   }
 
