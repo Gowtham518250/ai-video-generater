@@ -485,13 +485,20 @@
   function refreshSceneOrderControls() {
     const cards = $$(".scene-card", $("#scene-list"));
     cards.forEach((card, index) => {
-      card.dataset.sceneIndex = String(index);
+      const sceneIndex = String(index);
+      card.dataset.sceneIndex = sceneIndex;
       const number = $(".scene-number", card);
       if (number) number.textContent = `SCENE ${String(index + 1).padStart(2, "0")}`;
       const up = $('[data-move-scene="-1"]', card);
       const down = $('[data-move-scene="1"]', card);
       if (up) up.disabled = index === 0;
       if (down) down.disabled = index === cards.length - 1;
+      const clipInput = $("[data-upload-scene-clip]", card);
+      const audioInput = $("[data-upload-scene-audio]", card);
+      const regenerateButton = $("[data-regenerate-scene]", card);
+      if (clipInput) clipInput.dataset.uploadSceneClip = sceneIndex;
+      if (audioInput) audioInput.dataset.uploadSceneAudio = sceneIndex;
+      if (regenerateButton) regenerateButton.dataset.regenerateScene = sceneIndex;
     });
   }
 
