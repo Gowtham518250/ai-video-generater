@@ -1166,6 +1166,14 @@
       if (!script.voice_settings[speaker]) script.voice_settings[speaker] = {};
       script.voice_settings[speaker][input.dataset.voiceSetting] = Number(input.value);
     });
+    const currentCast = new Set(
+      script.scenes.flatMap((scene) => scene.characters || []).map((name) => String(name).toLocaleLowerCase()),
+    );
+    script.character_models = Object.fromEntries(
+      Object.entries(script.character_models || {}).filter(([name]) =>
+        currentCast.has(String(name).toLocaleLowerCase())
+      ),
+    );
     script.background_music_volume = Number($("#background-music-volume")?.value ?? 0.16);
     script.estimated_duration_seconds = Number(script.scenes.reduce((sum, scene) => sum + scene.duration_seconds, 0).toFixed(2));
     return script;
