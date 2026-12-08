@@ -426,6 +426,8 @@
         const value = Array.isArray(scene.dialogue) ? scene.dialogue.length > 0 : Boolean(scene.dialogue);
         return value;
       } },
+      { id: "motion", label: "CHARACTER MOTION", active: (scene) => Array.isArray(scene.motion_cues) && scene.motion_cues.length > 0 },
+      { id: "sfx", label: "SFX / AMBIENCE", active: (scene) => Boolean(scene.source_audio) },
     ];
     for (const track of tracks) {
       const row = node("div", "timeline-track");
@@ -436,7 +438,13 @@
         const segment = node(
           "button",
           `timeline-segment ${active ? "timeline-active" : "timeline-inactive"} timeline-${track.id}`,
-          track.id === "video" ? `S${index + 1} · ${scene.title}` : active ? "Speech" : "—",
+          track.id === "video"
+            ? `S${index + 1} · ${scene.title}`
+            : track.id === "dialogue"
+              ? active ? "Speech" : "—"
+              : track.id === "motion"
+                ? active ? `${scene.motion_cues.length} cues · ${scene.motion_cues.slice(0, 2).map((cue) => cue.action).join("/")}` : "—"
+                : active ? "SFX" : "—",
         );
         segment.type = "button";
         segment.dataset.timelineSceneId = scene.id;
