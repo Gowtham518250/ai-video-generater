@@ -399,12 +399,23 @@
   }
 
   function timelineSceneDataFromCards() {
-    return $$(".scene-card", $("#scene-list")).map((card) => ({
-      id: card.dataset.sceneId,
-      title: $('[data-field="title"]', card)?.value || "Untitled scene",
-      duration_seconds: Math.max(0.1, Number($('[data-field="duration_seconds"]', card)?.value) || 0.1),
-      dialogue: ($('[data-field="dialogue"]', card)?.value || "").trim(),
-    }));
+    return $(".scene-card", $("#scene-list")).map((card) => {
+      const original = state.project?.script?.scenes?.find((scene) => scene.id === card.dataset.sceneId);
+      let motionCues = original?.motion_cues || [];
+      const motionInput = $('[data-field="motion_cues"]', card);
+      if (motionInput) {
+        try { motionCues = parseMotionCueLines(motionInput.value); }
+        catch { /* Keep the last valid plan while a line is being edited. */ }
+      }
+      return {
+        id: card.dataset.sceneId,
+        title: $('[data-field="title"]', card)?.value || "Untitled scene",
+        duration_seconds: Math.max(0.1, Number($('[data-field="duration_seconds"]', card)?.value) || 0.1),
+        dialogue: ($('[data-field="dialogue"]', card)?.value || "").trim(),
+        motion_cues: motionCues,
+        source_audio: original?.source_audio || null,
+      };
+    });
   }
 
   function renderTimeline(project) {
