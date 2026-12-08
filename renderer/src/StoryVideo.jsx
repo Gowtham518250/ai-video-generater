@@ -667,7 +667,16 @@ class ImportedModelErrorBoundary extends React.Component {
   }
 }
 
-function ImportedCharacter3D({ modelFile, position, rotation, time, motionAction, motionIntensity = 1 }) {
+function ImportedCharacter3D({
+  modelFile,
+  position,
+  rotation,
+  time,
+  motionAction,
+  motionIntensity = 1,
+  speaking = false,
+  mouthStrength = 0,
+}) {
   const gltf = useLoader(GLTFLoader, staticFile(modelFile));
   const model = React.useMemo(() => cloneSkeleton(gltf.scene), [gltf.scene]);
   const placement = React.useMemo(() => {
@@ -681,6 +690,26 @@ function ImportedCharacter3D({ modelFile, position, rotation, time, motionAction
     };
   }, [model]);
   const mixer = React.useMemo(() => new AnimationMixer(model), [model]);
+  const mouthRig = React.useMemo(() => {
+    const morphTargets = [];
+    const jawBones = [];
+    model.traverse((object) => {
+      const dictionary = object.morphTargetDictionary;
+      const influences = object.morphTargetInfluences;
+      if (dictionary && influences) {
+        const match = Object.entries(dictionary).find(([targetName]) =>
+          /(?:mouth|jaw)[ _-]*(?:open|wide|aa|ah)|viseme[ _-]*(?:aa|ah|open)/i.test(targetName),
+        );
+        if (match && Number.isInteger(match[1])) {
+          morphTargets.push({ mesh: object, index: match[1] });
+        }
+      }
+      if (object.isBone && /(?:jaw|mandible)/i.test(object.name || "")) {
+        jawBones.push({ bone: object, baseRotationX: object.rotation.x });
+      }
+    });
+    return { morphTargets, jawBones };
+  }, [model]);
   const animationClip = React.useMemo(() => {
     const clips = Array.isArray(gltf.animations) ? gltf.animations : [];
     if (!clips.length) return null;
@@ -716,6 +745,18 @@ function ImportedCharacter3D({ modelFile, position, rotation, time, motionAction
         : 1;
       const playbackTime = Math.max(0, time) * normalizedIntensity;
       mixer.setTime(((playbackTime % duration) + duration) % duration);
+    }
+    // Prefer recognizable facial morph targets. If the GLB has no compatible
+    // mouth shape, use a modest jaw-bone rotation when a jaw/mandible bone exists.
+    const strength = speaking ? clamp(Number(mouthStrength) || 0, 0, 1) : 0;
+    if (mouthRig.morphTargets.length) {
+      for (const target of mouthRig.morphTargets) {
+        target.mesh.morphTargetInfluences[target.index] = strength;
+      }
+    } else {
+      for (const item of mouthRig.jawBones) {
+        item.bone.rotation.x = item.baseRotationX + strength * 0.18;
+      }
     }
   });
 
@@ -811,6 +852,8 @@ function Character3D({
             time={time}
             motionAction={action}
             motionIntensity={intensity}
+            speaking={speaking}
+            mouthStrength={mouthStrength}
           />
         </React.Suspense>
       </ImportedModelErrorBoundary>
