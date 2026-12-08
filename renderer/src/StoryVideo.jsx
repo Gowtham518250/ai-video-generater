@@ -239,11 +239,15 @@ function motionForCharacter(cues, name, time) {
     0,
     1,
   );
+  const progress = easeMotionProgress(rawProgress, cue.easing);
+  const edgeFade = Math.min(1, progress / 0.14, (1 - progress) / 0.14);
+  const blend = 0.5 - Math.cos(Math.PI * clamp(edgeFade, 0, 1)) / 2;
   return {
     ...cue,
     raw_progress: rawProgress,
-    progress: easeMotionProgress(rawProgress, cue.easing),
-    intensity: clamp(Number(cue.intensity) || 1, 0.2, 2),
+    progress,
+    blend,
+    intensity: clamp(Number(cue.intensity) || 1, 0.2, 2) * blend,
     synchronized: cue.character === "all" || cue.action === "dance",
   };
 }
@@ -457,7 +461,7 @@ function StickFigure({ name, index, count, time, motion, speaking, mouthStrength
   const phase = motion?.synchronized ? 0 : index * 1.7;
   const cycle = time * (action === "run" ? 9 : 5) + phase;
   const stride = action === "walk" || action === "run" || action === "dance" || action === "fight"
-    ? Math.sin(cycle)
+    ? Math.sin(cycle) * intensity
     : 0;
   const dance = action === "dance";
   const talkingGesture = action === "talk" || action === "gesture" || speaking;
@@ -663,7 +667,7 @@ class ImportedModelErrorBoundary extends React.Component {
   }
 }
 
-function ImportedCharacter3D({ modelFile, position, rotation, time, motionAction }) {
+function ImportedCharacter3D({ modelFile, position, rotation, time, motionAction, motionIntensity = 1 }) {
   const gltf = useLoader(GLTFLoader, staticFile(modelFile));
   const model = React.useMemo(() => cloneSkeleton(gltf.scene), [gltf.scene]);
   const placement = React.useMemo(() => {
@@ -707,7 +711,8 @@ function ImportedCharacter3D({ modelFile, position, rotation, time, motionAction
   useFrame(() => {
     if (animationClip) {
       const duration = Math.max(0.001, animationClip.duration);
-      mixer.setTime(((Math.max(0, time) % duration) + duration) % duration);
+      const playbackTime = Math.max(0, time) * clamp(Number(motionIntensity) || 1, 0.2, 2);
+      mixer.setTime(((playbackTime % duration) + duration) % duration);
     }
   });
 
@@ -742,7 +747,7 @@ function Character3D({
   const phase = motion?.synchronized ? 0 : index * 1.6;
   const cycle = time * (action === "run" ? 9 : 5) + phase;
   const movement = ["walk", "run", "dance", "fight"].includes(action);
-  const step = movement ? Math.sin(cycle) : Math.sin(time * 1.6 + phase) * 0.08;
+  const step = movement ? Math.sin(cycle) * intensity : Math.sin(time * 1.6 + phase) * 0.08;
   const x = count === 1 ? 0 : (index - (count - 1) / 2) * 2.35;
   const progress = motion?.progress || 0;
   const reaction = action === "react" ? Math.sin(cycle * 5) * 0.06 : 0;
@@ -802,6 +807,7 @@ function Character3D({
             rotation={[0, 0, bodyTilt]}
             time={time}
             motionAction={action}
+            motionIntensity={intensity}
           />
         </React.Suspense>
       </ImportedModelErrorBoundary>
