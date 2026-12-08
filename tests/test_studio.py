@@ -754,7 +754,11 @@ class ProjectPersistenceTests(unittest.TestCase):
         self.assertEqual(updated["script"]["reference_profile"]["camera_bias"], "slow_push")
         self.assertTrue(updated["script"]["background_music"].endswith(".mp3"))
         self.assertEqual(updated["script"]["background_music_volume"], 0.14)
-        with patch.object(studio, "RENDERER_DIR", Path(self.temporary.name) / "renderer"):
+        renderer_dir = Path(self.temporary.name) / "renderer"
+        music_file = renderer_dir / "public" / updated["script"]["background_music"]
+        music_file.parent.mkdir(parents=True, exist_ok=True)
+        music_file.write_bytes(b"ID3test-audio")
+        with patch.object(studio, "RENDERER_DIR", renderer_dir):
             render_props = studio._render_props(updated)
         self.assertEqual(render_props["reference_profile"]["camera_bias"], "slow_push")
 
