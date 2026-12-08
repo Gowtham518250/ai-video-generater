@@ -1094,6 +1094,10 @@ def _generate_selected_script(project: dict, concept: dict, on_progress=None) ->
                 "action": "one supported movement label",
                 "dialogue_index": "integer zero-based line index or null",
                 "phase": "before, during, or after the spoken line",
+                "start_seconds": "optional scene-relative start time",
+                "duration_seconds": "optional cue duration",
+                "easing": "linear|ease_in|ease_out|ease_in_out",
+                "intensity": "number from 0.2 to 2.0",
             }
         ],
         "environment_elements": [
@@ -1162,6 +1166,9 @@ def _generate_selected_script(project: dict, concept: dict, on_progress=None) ->
                 "direction. Use these action labels only: celebrate, dance, enter, fight, gesture, "
                 "hug, jump, look, point, reach, react, run, sit, stand, talk, turn, walk, wave. "
                 "Set dialogue_index to the zero-based line that triggers the movement, or null "
+                "when it is independent of dialogue. Use phase before, during, or after. For precise "
+                "choreography, optionally provide scene-relative start_seconds and duration_seconds, "
+                "easing linear/ease_in/ease_out/ease_in_out, and intensity from 0.2 to 2.0. "
                 "when it is independent of dialogue. Use phase before, during, or after. "
                 "Also add up to six environment_elements explicitly derived from the location "
                 "and visual instructions: forests should include suitable trees/plants, and "
@@ -1297,6 +1304,9 @@ def _regenerate_scene(project: dict, scene_index: int, instruction: str) -> dict
         "static, slow_push_in, push_in, pull_out, pan_left, pan_right, tracking; transitions auto, "
         "cut, fade, whip. Use auto when uncertain, and assign these from the story meaning even "
         "when the dialogue is not English. Include up to three concrete motion_cues with zero-based "
+        "dialogue_index or null. Optional keyframe fields are start_seconds, duration_seconds, "
+        "easing (linear, ease_in, ease_out, ease_in_out) and intensity (0.2 to 2.0). Use explicit "
+        "timing only when it improves choreography, and up to six "
         "dialogue_index or null, and up to six "
         "environment_elements that match the location and are supported by the screenplay. "
         "Environment kinds: animal, building, cloud, fence, flower, mountain, moon, plant, rock, "
