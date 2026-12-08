@@ -14,6 +14,7 @@ import queue
 import re
 import secrets
 import shutil
+import sys
 import sqlite3
 import subprocess
 import threading
@@ -1726,8 +1727,8 @@ def _wav_mouth_envelope(audio_data: bytes, window_seconds: float = 0.06) -> list
                 samples.frombytes(chunk)
                 if not samples:
                     continue
-                if not array.array("h").itemsize == 2:
-                    return []
+                if sys.byteorder != "little":
+                    samples.byteswap()
                 frame_count = len(samples) // channels
                 if frame_count <= 0:
                     continue
