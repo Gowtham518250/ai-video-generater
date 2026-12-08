@@ -242,6 +242,8 @@
       field("Visual direction", scene.visual_instructions, { key: "visual_instructions", multiline: true }),
       field("Camera direction", scene.camera, { key: "camera", multiline: true }),
       field("Sound effects (one per line)", scene.sound_effects.join("\n"), { key: "sound_effects", multiline: true }),
+      field("Imported SFX offset (seconds)", scene.source_audio_offset_seconds ?? 0, { key: "source_audio_offset_seconds", type: "number", min: 0, step: 0.05 }),
+      field("Imported SFX volume (0–1)", scene.source_audio_volume ?? 0.7, { key: "source_audio_volume", type: "number", min: 0, step: 0.05 }),
       field("Music cue", scene.music_cue, { key: "music_cue", maxLength: 400 }),
     );
     card.append(sceneGrid);
@@ -270,6 +272,21 @@
     clipLabel.append(clipInput);
     clipRow.append(clipStatus, clipLabel);
     card.append(clipRow);
+    const audioRow = node("div", "scene-clip-row");
+    const audioStatus = node(
+      "span",
+      "field-hint",
+      scene.source_audio ? "Scene sound/ambience is attached." : "Optional: attach an MP3/WAV sound effect or ambience clip.",
+    );
+    const audioLabel = node("label", "button button-secondary small-button", "Import scene audio");
+    const audioInput = node("input");
+    audioInput.type = "file";
+    audioInput.accept = "audio/mpeg,audio/wav,.mp3,.wav";
+    audioInput.hidden = true;
+    audioInput.dataset.uploadSceneAudio = String(index);
+    audioLabel.append(audioInput);
+    audioRow.append(audioStatus, audioLabel);
+    card.append(audioRow);
     const regenerate = node("div", "regenerate-row");
     const instruction = node("input", "text-input");
     instruction.type = "text";
@@ -492,6 +509,44 @@
       const reason = node("p", "field-hint", item.rationale || "Content-aware camera decision.");
       row.append(title, timing, reason);
       list.append(row);
+    }
+  }
+
+  async function uploadSceneAudio(input) {
+    const file = input.files?.[0];
+    if (!file || !state.project) return;
+    if (file.size > 40 * 1024 * 1024) {
+      showEditorMessage("Scene audio must be 40 MB or smaller.", "error");
+      input.value = "";
+      return;
+    }
+    const sceneIndex = Number(input.dataset.uploadSceneAudio);
+    input.disabled = true;
+    showEditorMessage(`Uploading scene ${sceneIndex + 1} audio…`, "success");
+    try {
+      const response = await fetch(
+        `/api/projects/${encodeURIComponent(state.project.id)}/scenes/${sceneIndex}/audio`,
+        {
+          method: "POST",
+          headers: {
+            "X-Local-App-Token": token,
+            "Content-Type": file.type || "application/octet-stream",
+          },
+          body: file,
+        },
+      );
+      let result;
+      try { result = await response.json(); }
+      catch { throw new Error("The local server returned an invalid audio upload response."); }
+      if (!response.ok) throw new Error(result.error || `Upload failed (${response.status}).`);
+      renderProject(result);
+      showEditorMessage("Scene audio imported. Set its offset and volume, then approve to render.", "success");
+      showToast(`Imported ${file.name}`);
+    } catch (error) {
+      showEditorMessage(error.message, "error");
+    } finally {
+      input.disabled = false;
+      input.value = "";
     }
   }
 
@@ -931,6 +986,8 @@
       scene.location = values.location.trim();
       scene.characters = values.characters.split(",").map((item) => item.trim()).filter(Boolean);
       scene.duration_seconds = Number(values.duration_seconds);
+      scene.source_audio_offset_seconds = Number(values.source_audio_offset_seconds || 0);
+      scene.source_audio_volume = Number(values.source_audio_volume ?? 0.7);
       scene.description = values.description.trim();
       scene.action = values.action.trim();
       scene.dialogue = parseDialogue(values.dialogue, scene.dialogue);
@@ -960,6 +1017,12 @@
       }
       if (!Number.isFinite(scene.duration_seconds) || scene.duration_seconds <= 0) {
         throw new Error(`Scene ${index + 1} needs a positive duration.`);
+      }
+      if (!Number.isFinite(scene.source_audio_offset_seconds) || scene.source_audio_offset_seconds < 0 || scene.source_audio_offset_seconds >= scene.duration_seconds) {
+        throw new Error(`Scene ${index + 1} audio offset must be within its duration.`);
+      }
+      if (!Number.isFinite(scene.source_audio_volume) || scene.source_audio_volume < 0 || scene.source_audio_volume > 1) {
+        throw new Error(`Scene ${index + 1} audio volume must be between 0 and 1.`);
       }
       return scene;
     });
@@ -1070,7 +1133,9 @@
     });
     $("#scene-list").addEventListener("change", async (event) => {
       const input = event.target.closest("[data-upload-scene-clip]");
+      const audioInput = event.target.closest("[data-upload-scene-audio]");
       if (input) await uploadSceneClip(input);
+      if (audioInput) await uploadSceneAudio(audioInput);
       if (event.target.matches('[data-field="duration_seconds"], [data-field="title"], [data-field="dialogue"]')) {
         renderTimeline({ script: { scenes: timelineSceneDataFromCards(), background_music: state.project?.script?.background_music } });
       }
