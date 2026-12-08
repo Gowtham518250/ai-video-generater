@@ -1333,6 +1333,15 @@
       const input = event.target.closest("[data-upload-character-model]");
       if (input) await uploadCharacterModel(input);
     });
+    $("#character-models").addEventListener("click", async (event) => {
+      const button = event.target.closest("[data-assign-character-model]");
+      if (!button) return;
+      try {
+        await assignCharacterModel(button);
+      } catch (error) {
+        showEditorMessage(error.message, "error");
+      }
+    });
     $("#scene-list").addEventListener("change", async (event) => {
       const input = event.target.closest("[data-upload-scene-clip]");
       const audioInput = event.target.closest("[data-upload-scene-audio]");
