@@ -243,6 +243,21 @@
         ? `Generated scene environment: ${environmentSummary}`
         : "Scene background details are built from the location and visual direction.",
     ));
+    const clipRow = node("div", "scene-clip-row");
+    const clipStatus = node(
+      "span",
+      "field-hint",
+      scene.source_video ? "Imported MP4 attached; it will be used as this scene's visual layer." : "Optional: attach an MP4 generated with Google Flow or another video tool.",
+    );
+    const clipLabel = node("label", "button button-secondary small-button", "Import scene MP4");
+    const clipInput = node("input");
+    clipInput.type = "file";
+    clipInput.accept = "video/mp4,.mp4";
+    clipInput.hidden = true;
+    clipInput.dataset.uploadSceneClip = String(index);
+    clipLabel.append(clipInput);
+    clipRow.append(clipStatus, clipLabel);
+    card.append(clipRow);
     const regenerate = node("div", "regenerate-row");
     const instruction = node("input", "text-input");
     instruction.type = "text";
@@ -255,6 +270,95 @@
     regenerate.append(instruction, button);
     card.append(regenerate);
     return card;
+  }
+
+  function renderVoiceProfiles(project) {
+    const list = $("#voice-profiles");
+    list.replaceChildren();
+    const speakers = new Set();
+    for (const scene of project.script.scenes) {
+      for (const line of scene.dialogue || []) {
+        if (line.speaker) speakers.add(line.speaker);
+      }
+    }
+    speakers.add("Narrator");
+    const profiles = project.script.voice_profiles || {};
+    for (const speaker of speakers) {
+      const row = node("label", "voice-profile-row");
+      const label = node("span", "field-label", `${speaker} · Sarvam speaker ID`);
+      const input = node("input", "text-input");
+      input.type = "text";
+      input.maxLength = 80;
+      input.value = profiles[speaker] || "";
+      input.placeholder = "Leave blank to use the language default";
+      input.dataset.voiceSpeaker = speaker;
+      row.append(label, input);
+      list.append(row);
+    }
+  }
+
+  function renderEditingPlan(project) {
+    const list = $("#editing-plan");
+    list.replaceChildren();
+    const plan = project.script.editing_plan;
+    if (!plan || !Array.isArray(plan.scenes) || !plan.scenes.length) {
+      list.append(node("p", "empty-copy", "The editing plan will be generated when the script is saved."));
+      return;
+    }
+    for (const item of plan.scenes) {
+      const row = node("article", "editing-plan-item");
+      const title = node("strong", "", `Scene ${String(item.scene_index + 1).padStart(2, "0")} · ${String(item.shot_type || "medium").replaceAll("_", " ")}`);
+      const timing = node("span", "editing-plan-timing", `Frames ${item.start_frame}–${item.end_frame} · ${item.camera_motion} · ${item.zoom}×`);
+      const reason = node("p", "field-hint", item.rationale || "Content-aware camera decision.");
+      row.append(title, timing, reason);
+      list.append(row);
+    }
+  }
+
+  async function uploadSceneClip(input) {
+    const file = input.files?.[0];
+    if (!file || !state.project) return;
+    if (file.size > 200 * 1024 * 1024) {
+      showEditorMessage("MP4 clips must be 200 MB or smaller.", "error");
+      input.value = "";
+      return;
+    }
+    if (file.type && file.type !== "video/mp4" && !file.name.toLowerCase().endsWith(".mp4")) {
+      showEditorMessage("Choose an MP4 video clip.", "error");
+      input.value = "";
+      return;
+    }
+    const sceneIndex = Number(input.dataset.uploadSceneClip);
+    input.disabled = true;
+    showEditorMessage(`Uploading scene ${sceneIndex + 1} video clip…`, "success");
+    try {
+      const response = await fetch(
+        `/api/projects/${encodeURIComponent(state.project.id)}/scenes/${sceneIndex}/clip`,
+        {
+          method: "POST",
+          headers: {
+            "X-Local-App-Token": token,
+            "Content-Type": "video/mp4",
+          },
+          body: file,
+        },
+      );
+      let result;
+      try {
+        result = await response.json();
+      } catch {
+        throw new Error("The local server returned an invalid upload response.");
+      }
+      if (!response.ok) throw new Error(result.error || `Upload failed (${response.status}).`);
+      renderProject(result);
+      showEditorMessage("Scene video imported. Save and approve the script before rendering.", "success");
+      showToast(`Imported ${file.name}`);
+    } catch (error) {
+      showEditorMessage(error.message, "error");
+    } finally {
+      input.disabled = false;
+      input.value = "";
+    }
   }
 
   function updateRenderHint() {
@@ -283,6 +387,8 @@
     renderConcepts(project);
     const scenes = $("#scene-list");
     scenes.replaceChildren(...project.script.scenes.map(renderScene));
+    renderVoiceProfiles(project);
+    renderEditingPlan(project);
     refreshProjectRenders(project.id);
   }
 
@@ -543,6 +649,11 @@
       }
       return scene;
     });
+    script.voice_profiles = {};
+    $("[data-voice-speaker]", $("#voice-profiles")).forEach((input) => {
+      const speakerId = input.value.trim();
+      if (speakerId) script.voice_profiles[input.dataset.voiceSpeaker] = speakerId;
+    });
     script.estimated_duration_seconds = Number(script.scenes.reduce((sum, scene) => sum + scene.duration_seconds, 0).toFixed(2));
     return script;
   }
@@ -636,6 +747,10 @@
       } finally {
         $("#generate-button").disabled = false;
       }
+    });
+    $("#scene-list").addEventListener("change", async (event) => {
+      const input = event.target.closest("[data-upload-scene-clip]");
+      if (input) await uploadSceneClip(input);
     });
     $("#save-script").addEventListener("click", async () => {
       try {
