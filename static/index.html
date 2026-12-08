@@ -92,6 +92,7 @@
                   <option value="en">English</option><option value="te">Telugu</option><option value="hi">Hindi</option>
                   <option value="ta">Tamil</option><option value="kn">Kannada</option><option value="ml">Malayalam</option>
                   <option value="bn">Bengali</option><option value="mr">Marathi</option><option value="gu">Gujarati</option>
+                  <option value="pa">Punjabi</option><option value="od">Odia</option>
                   <option value="es">Spanish</option><option value="fr">French</option><option value="ar">Arabic</option>
                   <option value="pt">Portuguese</option><option value="id">Indonesian</option><option value="custom">Other language…</option>
                 </select>
@@ -145,6 +146,10 @@
               <span class="spinner" aria-hidden="true"></span>
               <div><strong id="job-message">Waiting for the job…</strong><p id="job-detail">No fake progress percentages—this updates when the AI stage changes.</p></div>
             </div>
+            <div class="job-actions">
+              <button id="cancel-ai-job" class="button button-secondary small-button" type="button" hidden>Cancel AI task</button>
+              <button id="retry-ai-job" class="button button-secondary small-button" type="button" hidden>Retry last AI task</button>
+            </div>
             <div id="project-summary" class="project-summary" hidden></div>
             <div id="generation-error" class="notice notice-error" role="alert" hidden></div>
           </aside>
@@ -163,7 +168,42 @@
           <div id="concept-list" class="concept-grid"></div>
           <div class="section-divider"></div>
           <div class="card-heading"><div><p class="eyebrow">EDITABLE SCREENPLAY</p><h3>Scenes</h3></div><span id="scene-count" class="count-pill"></span></div>
+          <div class="card-heading timeline-heading"><div><p class="eyebrow">FRAME-BASED EDITOR</p><h3>Production timeline</h3></div><span class="count-pill">Reorder scenes · 30 FPS</span></div>
+          <div id="timeline-view" class="timeline-editor"></div>
           <div id="scene-list" class="scene-list"></div>
+          <div class="section-divider"></div>
+          <div class="card-heading"><div><p class="eyebrow">CHARACTER AUDIO</p><h3>Character voice profiles</h3></div><span class="count-pill">Sarvam · per speaker</span></div>
+          <p class="render-explainer">Optionally assign a Sarvam speaker ID to each character. Leave blank to use the language default. Use speaker IDs available for your Sarvam model and language.</p>
+          <div id="voice-profiles" class="voice-profile-list"></div>
+          <div class="section-divider"></div>
+          <div class="card-heading"><div><p class="eyebrow">3D CHARACTER LIBRARY</p><h3>Import Blender GLB models</h3></div><span class="count-pill">GLB · reusable assets</span></div>
+          <p class="render-explainer">Upload a self-contained GLB once to the shared library, then assign it to matching characters in any project. Imported mesh, materials and rigged clips are preserved. Clip names such as walk, run, talk, wave or idle are matched to scene motion cues; the procedural model remains the fallback.</p>
+          <div id="character-models" class="character-model-list"></div>
+          <div class="section-divider"></div>
+          <div class="card-heading"><div><p class="eyebrow">AUDIO MIX</p><h3>Background music</h3></div><span class="count-pill">MP3 / WAV</span></div>
+          <p class="render-explainer">Add a background music bed. Dialogue and narration stay on top; the music is mixed at a lower default level.</p>
+          <div class="reference-upload-row">
+            <input id="background-music" class="text-input" type="file" accept=".mp3,.wav,audio/mpeg,audio/wav">
+            <button id="upload-background-music" class="button button-secondary" type="button">Add music track</button>
+          </div>
+          <p id="background-music-status" class="field-hint"></p>
+          <label class="music-volume-control" for="background-music-volume">
+            <span class="field-label">Background music level <strong id="background-music-volume-label">16%</strong></span>
+            <input id="background-music-volume" type="range" min="0" max="1" step="0.01" value="0.16">
+            <span class="field-hint">Music automatically lowers while dialogue or narration is active.</span>
+          </label>
+          <div class="section-divider"></div>
+          <div class="card-heading"><div><p class="eyebrow">SMART EDITING</p><h3>Content-aware editing plan</h3></div><span class="count-pill">Frame-accurate · 30 FPS</span></div>
+          <p class="render-explainer">The planner chooses shot size, camera movement and transitions from scene actions, dialogue emotions and visual content. It avoids random effects.</p>
+          <div id="editing-plan" class="editing-plan-list"></div>
+          <div class="section-divider"></div>
+          <div class="card-heading"><div><p class="eyebrow">REFERENCE STYLE</p><h3>Analyze an edited reference video</h3></div><span class="count-pill">FFmpeg + Groq Vision</span></div>
+          <p class="render-explainer">Upload an MP4 to measure cut pacing, audio gaps and sample frames. Groq will infer a reusable style profile; exact original keyframes or plugins cannot be recovered from a rendered video.</p>
+          <div class="reference-upload-row">
+            <input id="reference-video" class="text-input" type="file" accept="video/mp4,.mp4">
+            <button id="analyze-reference" class="button button-secondary" type="button">Analyze reference</button>
+          </div>
+          <div id="reference-report" class="reference-report" aria-live="polite"></div>
           <div class="section-divider"></div>
           <div class="card-heading">
             <div><p class="eyebrow">CODE-GENERATED VIDEO</p><h3>Render approved screenplay</h3></div>
@@ -171,9 +211,11 @@
           </div>
           <p class="render-explainer">This creates animation from the screenplay using code. It does not call an AI video-generation service.</p>
           <div class="render-action-row">
+            <button id="render-preflight" class="button button-secondary" type="button" disabled>Check local setup</button>
             <button id="render-video" class="button button-primary" type="button" disabled>▶ Render video</button>
             <span id="render-approval-hint" class="field-hint">Approve the script before rendering.</span>
           </div>
+          <div id="render-preflight-report" class="preflight-report" aria-live="polite" hidden></div>
           <div id="project-renders" class="render-list"></div>
           <div id="editor-message" class="notice" role="status" hidden></div>
         </section>
@@ -200,6 +242,7 @@
         <div class="content-card settings-card">
           <div class="setting-row"><div><strong>Groq connection</strong><p id="groq-status">Checking configuration…</p></div><span id="groq-indicator" class="status-chip">Checking</span></div>
           <div class="setting-row"><div><strong>Sarvam speech</strong><p id="sarvam-status">Checking configuration…</p></div><span id="sarvam-indicator" class="status-chip">Checking</span></div>
+          <div class="setting-row"><div><strong>FFmpeg media tools</strong><p id="media-status">Checking FFmpeg and FFprobe…</p></div><span id="media-indicator" class="status-chip">Checking</span></div>
           <div class="setting-row"><div><strong>Remotion renderer</strong><p id="renderer-status">Checking local renderer…</p></div><span id="renderer-indicator" class="status-chip">Checking</span></div>
           <div class="setting-row"><div><strong>Script model</strong><p id="model-name">—</p></div><span class="status-chip neutral-chip">Server-side</span></div>
           <p class="privacy-note">Set <code>GROQ_API_KEY</code> and <code>SARVAM_API_KEY</code> as environment variables or in a local <code>.env</code> file. The app can also use the existing YouTube_Automation .env file. Never paste API keys into this page.</p>

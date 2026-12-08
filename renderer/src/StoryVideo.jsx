@@ -1,7 +1,12 @@
 import React from "react";
 import { ThreeCanvas } from "@remotion/three";
+import { useFrame, useLoader } from "@react-three/fiber";
+import { AnimationMixer, Box3, Vector3 } from "three";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { clone as cloneSkeleton } from "three/examples/jsm/utils/SkeletonUtils.js";
 import {
   Audio,
+  OffthreadVideo,
   AbsoluteFill,
   Sequence,
   interpolate,
@@ -16,6 +21,15 @@ const LOCATION_PALETTES = [
   { sky: "#3d2334", glow: "#ff9f87", ground: "#5b3541", accent: "#ffd48a" },
   { sky: "#173d4a", glow: "#85d6d2", ground: "#235c53", accent: "#e5dd9a" },
 ];
+
+const REFERENCE_COLOR_FILTERS = {
+  natural: "none",
+  cinematic: "contrast(1.08) saturate(1.08)",
+  high_contrast: "contrast(1.22) saturate(0.94)",
+  vibrant: "saturate(1.32)",
+  warm: "sepia(0.12) saturate(1.12)",
+  cool: "hue-rotate(9deg) saturate(0.92)",
+};
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 
@@ -164,6 +178,11 @@ function timedMotionCues(scene, audioCues, duration) {
     : inferMotionCues(scene);
   const dialogueCues = audioCues.filter((cue) => !cue.is_narration);
   return cues.map((cue, index) => {
+    if (Number.isFinite(cue.start_seconds) && Number.isFinite(cue.duration_seconds)) {
+      const start = clamp(cue.start_seconds, 0, duration);
+      const end = clamp(start + cue.duration_seconds, start, duration);
+      return { ...cue, start_seconds: start, end_seconds: end };
+    }
     const dialogueIndex = Number.isInteger(cue.dialogue_index)
       ? cue.dialogue_index
       : dialogueCues.length
@@ -189,9 +208,21 @@ function timedMotionCues(scene, audioCues, duration) {
       start = index * segmentLength;
       end = index === cues.length - 1 ? duration : start + segmentLength;
     }
+    start = clamp(start, 0, duration);
+    end = clamp(end, 0, duration);
     if (end <= start) end = Math.min(duration, start + 0.25);
     return { ...cue, start_seconds: start, end_seconds: end };
   });
+}
+
+function easeMotionProgress(progress, easing = "ease_in_out") {
+  const value = clamp(progress, 0, 1);
+  if (easing === "linear") return value;
+  if (easing === "ease_in") return value * value;
+  if (easing === "ease_out") return 1 - (1 - value) * (1 - value);
+  return value < 0.5
+    ? 2 * value * value
+    : 1 - Math.pow(-2 * value + 2, 2) / 2;
 }
 
 function motionForCharacter(cues, name, time) {
@@ -203,21 +234,40 @@ function motionForCharacter(cues, name, time) {
     )
     .at(-1);
   if (!cue) return null;
+  const rawProgress = clamp(
+    (time - cue.start_seconds) / Math.max(0.001, cue.end_seconds - cue.start_seconds),
+    0,
+    1,
+  );
+  const progress = easeMotionProgress(rawProgress, cue.easing);
+  const edgeFade = Math.min(1, progress / 0.14, (1 - progress) / 0.14);
+  const blend = 0.5 - Math.cos(Math.PI * clamp(edgeFade, 0, 1)) / 2;
   return {
     ...cue,
-    progress: clamp(
-      (time - cue.start_seconds) / Math.max(0.001, cue.end_seconds - cue.start_seconds),
-      0,
-      1,
-    ),
+    raw_progress: rawProgress,
+    progress,
+    blend,
+    intensity: clamp(Number(cue.intensity ?? 1), 0.2, 2) * blend,
     synchronized: cue.character === "all" || cue.action === "dance",
   };
 }
 
 function activeSpeech(audioCues, time) {
-  return audioCues.find(
-    (cue) => time >= cue.start_seconds && time < cue.start_seconds + cue.duration_seconds,
-  ) || null;
+  const cue = audioCues.find(
+    (item) => time >= item.start_seconds && time < item.start_seconds + item.duration_seconds,
+  );
+  if (!cue) return null;
+  const elapsed = Math.max(0, time - cue.start_seconds);
+  const interval = Number(cue.envelope_interval_seconds) || 0.06;
+  const envelope = Array.isArray(cue.mouth_envelope) ? cue.mouth_envelope : null;
+  const envelopeIndex = Math.min(
+    Math.max(0, Math.floor(elapsed / interval)),
+    Math.max(0, (envelope?.length || 1) - 1),
+  );
+  return {
+    ...cue,
+    mouth_strength: envelope?.length ? Number(envelope[envelopeIndex]) || 0 : null,
+  };
 }
 
 function EnvironmentDecor2D({ scene, time }) {
@@ -405,16 +455,17 @@ function EnvironmentDecor2D({ scene, time }) {
   );
 }
 
-function StickFigure({ name, index, count, time, motion, speaking }) {
+function StickFigure({ name, index, count, time, motion, speaking, mouthStrength }) {
   const action = motion?.action || "idle";
+  const intensity = clamp(Number(motion?.intensity ?? 1), 0, 2);
   const phase = motion?.synchronized ? 0 : index * 1.7;
   const cycle = time * (action === "run" ? 9 : 5) + phase;
   const stride = action === "walk" || action === "run" || action === "dance" || action === "fight"
-    ? Math.sin(cycle)
+    ? Math.sin(cycle) * intensity
     : 0;
   const dance = action === "dance";
   const talkingGesture = action === "talk" || action === "gesture" || speaking;
-  const armLift = dance
+  const armLift = (dance
     ? 84 + Math.sin(cycle) * 35
     : action === "reach" || action === "celebrate" || action === "gesture"
       ? 105
@@ -424,7 +475,7 @@ function StickFigure({ name, index, count, time, motion, speaking }) {
           ? 38
           : talkingGesture
             ? 24 + Math.sin(cycle * 0.7) * 20
-            : 0;
+            : 0) * intensity;
   const bodyTilt = dance
     ? Math.sin(cycle * 0.5) * 0.12
     : action === "run" || action === "fight"
@@ -434,19 +485,19 @@ function StickFigure({ name, index, count, time, motion, speaking }) {
         : action === "turn"
           ? Math.sin(cycle * 0.65) * 0.2
       : 0;
-  const jump = action === "jump"
+  const jump = (action === "jump"
     ? Math.abs(Math.sin(motion.progress * Math.PI)) * 95
     : dance
       ? Math.abs(Math.sin(cycle)) * 30
-      : 0;
+      : 0) * intensity;
   const entrance = action === "enter" ? 1 - motion.progress : 0;
   const spread = count === 1 ? 0 : (index - (count - 1) / 2) * 250;
   const entranceOffset = entrance * (index % 2 ? 520 : -520);
-  const travel = action === "walk"
+  const travel = (action === "walk"
     ? Math.sin(cycle * 0.4) * 38
     : action === "run"
       ? Math.sin(cycle * 0.28) * 110
-      : 0;
+      : 0) * intensity;
   const leftArmX = action === "hug" ? 78 : action === "fight" ? 110 + stride * 48 : 47;
   const rightArmX = action === "point" ? 205 : action === "hug" ? 142 : action === "fight" ? 110 - stride * 48 : 170 + stride * 24;
   const leftArmY = armLift ? 157 - armLift : 231;
@@ -457,7 +508,11 @@ function StickFigure({ name, index, count, time, motion, speaking }) {
     : armLift
       ? 157 - armLift + (action === "dance" ? Math.cos(cycle) * 18 : 0)
       : 221 - Math.abs(stride) * 20;
-  const mouthOpen = speaking && Math.sin(time * 15) > 0;
+  const mouthOpen = speaking && (
+    typeof mouthStrength === "number"
+      ? mouthStrength > 0.075
+      : Math.sin(time * 15) > 0
+  );
   const headTilt = action === "look"
     ? Math.sin(time * 0.8) * 8
     : action === "react"
@@ -590,33 +645,168 @@ function StickWorld({ scene, sceneIndex, palette, time, duration, audioCues }) {
           time={time}
           motion={motionForCharacter(motionCues, character, time)}
           speaking={speech?.speaker.toLocaleLowerCase() === character.toLocaleLowerCase()}
+          mouthStrength={speech?.speaker.toLocaleLowerCase() === character.toLocaleLowerCase() ? speech.mouth_strength : 0}
         />
       ))}
     </div>
   );
 }
 
-function Character3D({ name, index, count, time, color, motion, speaking }) {
+class ImportedModelErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false };
+  }
+
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+
+  render() {
+    return this.state.hasError ? this.props.fallback : this.props.children;
+  }
+}
+
+function ImportedCharacter3D({
+  modelFile,
+  position,
+  rotation,
+  time,
+  motionAction,
+  motionIntensity = 1,
+  speaking = false,
+  mouthStrength = 0,
+}) {
+  const gltf = useLoader(GLTFLoader, staticFile(modelFile));
+  const model = React.useMemo(() => cloneSkeleton(gltf.scene), [gltf.scene]);
+  const placement = React.useMemo(() => {
+    const bounds = new Box3().setFromObject(model);
+    const size = bounds.getSize(new Vector3());
+    const center = bounds.getCenter(new Vector3());
+    const scale = size.y > 0.001 ? 2.8 / size.y : 1;
+    return {
+      scale,
+      position: [-center.x * scale, -bounds.min.y * scale, -center.z * scale],
+    };
+  }, [model]);
+  const mixer = React.useMemo(() => new AnimationMixer(model), [model]);
+  const mouthRig = React.useMemo(() => {
+    const morphTargets = [];
+    const jawBones = [];
+    model.traverse((object) => {
+      const dictionary = object.morphTargetDictionary;
+      const influences = object.morphTargetInfluences;
+      if (dictionary && influences) {
+        const match = Object.entries(dictionary).find(([targetName]) =>
+          /(?:mouth|jaw)[ _-]*(?:open|wide|aa|ah)|viseme[ _-]*(?:aa|ah|open)/i.test(targetName),
+        );
+        if (match && Number.isInteger(match[1])) {
+          morphTargets.push({ mesh: object, index: match[1] });
+        }
+      }
+      if (object.isBone && /(?:jaw|mandible)/i.test(object.name || "")) {
+        jawBones.push({ bone: object, baseRotationX: object.rotation.x });
+      }
+    });
+    return { morphTargets, jawBones };
+  }, [model]);
+  const animationClip = React.useMemo(() => {
+    const clips = Array.isArray(gltf.animations) ? gltf.animations : [];
+    if (!clips.length) return null;
+    const preferredName = String(motionAction || "idle").toLowerCase();
+    const alias = {
+      idle: ["idle", "stand", "rest"],
+      walk: ["walk", "walking"],
+      run: ["run", "running"],
+      dance: ["dance", "dancing"],
+      fight: ["fight", "punch", "attack"],
+      talk: ["talk", "speak", "talking"],
+      wave: ["wave", "waving"],
+      jump: ["jump", "jumping"],
+      celebrate: ["celebrate", "cheer"],
+    }[preferredName] || [preferredName];
+    return clips.find((clip) => alias.some((name) => clip.name.toLowerCase().includes(name)))
+      || clips[0];
+  }, [gltf.animations, motionAction]);
+
+  React.useEffect(() => {
+    mixer.stopAllAction();
+    if (animationClip) {
+      mixer.clipAction(animationClip).reset().play();
+    }
+    return () => mixer.stopAllAction();
+  }, [mixer, animationClip]);
+
+  useFrame(() => {
+    if (animationClip) {
+      const duration = Math.max(0.001, animationClip.duration);
+      const normalizedIntensity = Number.isFinite(Number(motionIntensity))
+        ? clamp(Number(motionIntensity), 0, 2)
+        : 1;
+      const playbackTime = Math.max(0, time) * normalizedIntensity;
+      mixer.setTime(((playbackTime % duration) + duration) % duration);
+    }
+    // Prefer recognizable facial morph targets. If the GLB has no compatible
+    // mouth shape, use a modest jaw-bone rotation when a jaw/mandible bone exists.
+    const strength = speaking ? clamp(Number(mouthStrength) || 0, 0, 1) : 0;
+    if (mouthRig.morphTargets.length) {
+      for (const target of mouthRig.morphTargets) {
+        target.mesh.morphTargetInfluences[target.index] = strength;
+      }
+    } else {
+      for (const item of mouthRig.jawBones) {
+        item.bone.rotation.x = item.baseRotationX + strength * 0.18;
+      }
+    }
+  });
+
+  return (
+    <group position={position} rotation={rotation}>
+      <primitive object={model} position={placement.position} scale={placement.scale} />
+    </group>
+  );
+}
+
+function Character3D({
+  name,
+  index,
+  count,
+  time,
+  color,
+  motion,
+  speaking,
+  mouthStrength,
+  modelFile,
+}) {
+  const intensity = clamp(Number(motion?.intensity ?? 1), 0, 2);
+  const normalizedName = String(name || "").toLowerCase();
+  const isPanda = /panda|pappu/.test(normalizedName);
+  const isTiger = /tiger|seth/.test(normalizedName);
+  const headColor = isPanda ? "#f5f2eb" : isTiger ? "#e8993e" : "#f0c7a2";
+  const outfitColor = isPanda ? "#2f88d6" : isTiger ? "#a92f35" : color;
+  const bodyColor = isPanda ? "#f5f2eb" : isTiger ? "#df8733" : color;
+  const limbColor = outfitColor;
+  const trouserColor = isPanda ? "#d4a33d" : isTiger ? "#303039" : "#262b39";
   const action = motion?.action || "idle";
   const phase = motion?.synchronized ? 0 : index * 1.6;
   const cycle = time * (action === "run" ? 9 : 5) + phase;
   const movement = ["walk", "run", "dance", "fight"].includes(action);
-  const step = movement ? Math.sin(cycle) : Math.sin(time * 1.6 + phase) * 0.08;
+  const step = movement ? Math.sin(cycle) * intensity : Math.sin(time * 1.6 + phase) * 0.08;
   const x = count === 1 ? 0 : (index - (count - 1) / 2) * 2.35;
   const progress = motion?.progress || 0;
   const reaction = action === "react" ? Math.sin(cycle * 5) * 0.06 : 0;
-  const travel = action === "enter"
+  const travel = (action === "enter"
     ? (index % 2 ? 1 : -1) * (1 - progress) * 5
     : action === "walk"
       ? Math.sin(cycle * 0.4) * 0.4
       : action === "run"
         ? Math.sin(cycle * 0.28) * 1.1
-        : 0;
-  const jump = action === "jump"
+        : 0) * intensity;
+  const jump = (action === "jump"
     ? Math.abs(Math.sin(progress * Math.PI)) * 1.4
     : action === "dance"
       ? Math.abs(Math.sin(cycle)) * 0.45
-      : 0;
+      : 0) * intensity;
   const bodyTilt = action === "dance"
     ? Math.sin(cycle * 0.5) * 0.2
     : action === "run" || action === "fight"
@@ -624,7 +814,7 @@ function Character3D({ name, index, count, time, color, motion, speaking }) {
       : action === "turn"
         ? Math.sin(cycle * 0.7) * 0.24
         : reaction;
-  const armLift = action === "dance" || action === "celebrate" || action === "gesture"
+  const armLift = (action === "dance" || action === "celebrate" || action === "gesture"
     ? 1.05 + Math.sin(cycle) * 0.35
     : action === "reach" || action === "point" || action === "wave" || action === "hug"
       ? 0.9
@@ -632,45 +822,143 @@ function Character3D({ name, index, count, time, color, motion, speaking }) {
         ? 0.75 + Math.abs(step) * 0.45
       : action === "talk" || speaking
         ? 0.35 + Math.sin(cycle * 0.7) * 0.2
-        : 0.32;
+        : 0.32) * intensity;
   const armWave = action === "wave"
     ? Math.sin(cycle * 1.8) * 0.45
     : action === "fight"
       ? Math.sin(cycle * 1.8) * 0.4
       : 0;
 
+  if (modelFile) {
+    const proceduralFallback = (
+      <Character3D
+        name={name}
+        index={index}
+        count={count}
+        time={time}
+        color={color}
+        motion={motion}
+        speaking={speaking}
+        mouthStrength={mouthStrength}
+      />
+    );
+    return (
+      <ImportedModelErrorBoundary key={modelFile} fallback={proceduralFallback}>
+        <React.Suspense fallback={proceduralFallback}>
+          <ImportedCharacter3D
+            modelFile={modelFile}
+            position={[x + travel, -2.05 + jump, 0]}
+            rotation={[0, 0, bodyTilt]}
+            time={time}
+            motionAction={action}
+            motionIntensity={intensity}
+            speaking={speaking}
+            mouthStrength={mouthStrength}
+          />
+        </React.Suspense>
+      </ImportedModelErrorBoundary>
+    );
+  }
+
   return (
     <group position={[x + travel, -0.5 + jump, 0]} rotation={[0, 0, bodyTilt]}>
       <mesh position={[0, 1.65, 0]} castShadow>
-        <sphereGeometry args={[0.43, 24, 20]} />
-        <meshStandardMaterial color="#f0c7a2" roughness={0.78} />
+        <sphereGeometry args={[0.46, 28, 24]} />
+        <meshStandardMaterial color={headColor} roughness={0.82} />
       </mesh>
       <mesh position={[0, 0.55, 0]} castShadow>
         <capsuleGeometry args={[0.35, 0.95, 6, 12]} />
-        <meshStandardMaterial color={color} roughness={0.72} />
+        <meshStandardMaterial color={bodyColor} roughness={0.72} />
       </mesh>
+      {isPanda || isTiger ? (
+        <mesh position={[0, 0.57, 0.015]} castShadow>
+          <capsuleGeometry args={[0.365, 0.69, 7, 14]} />
+          <meshStandardMaterial color={outfitColor} roughness={0.9} />
+        </mesh>
+      ) : null}
+      {isTiger ? (
+        <mesh position={[0.46, -0.05, -0.12]} rotation={[0, 0, -0.72]} castShadow>
+          <capsuleGeometry args={[0.075, 0.75, 5, 9]} />
+          <meshStandardMaterial color="#df8733" roughness={0.82} />
+        </mesh>
+      ) : null}
+      {isPanda || isTiger ? (
+        <>
+          <mesh position={[-0.31, 2.02, 0]} scale={[0.72, 0.72, 0.55]} castShadow>
+            <sphereGeometry args={[0.22, 18, 14]} />
+            <meshStandardMaterial color={isPanda ? "#222329" : "#d77c2c"} roughness={0.85} />
+          </mesh>
+          <mesh position={[0.31, 2.02, 0]} scale={[0.72, 0.72, 0.55]} castShadow>
+            <sphereGeometry args={[0.22, 18, 14]} />
+            <meshStandardMaterial color={isPanda ? "#222329" : "#d77c2c"} roughness={0.85} />
+          </mesh>
+          <mesh position={[-0.16, 1.73, 0.385]} scale={[0.17, 0.22, 0.055]}>
+            <sphereGeometry args={[1, 18, 14]} />
+            <meshStandardMaterial color={isPanda ? "#222329" : "#fff7e9"} />
+          </mesh>
+          <mesh position={[0.16, 1.73, 0.385]} scale={[0.17, 0.22, 0.055]}>
+            <sphereGeometry args={[1, 18, 14]} />
+            <meshStandardMaterial color={isPanda ? "#222329" : "#fff7e9"} />
+          </mesh>
+          <mesh position={[0, 1.49, 0.405]} scale={[0.22, 0.14, 0.09]}>
+            <sphereGeometry args={[1, 18, 14]} />
+            <meshStandardMaterial color={isPanda ? "#eee9df" : "#fff0dc"} />
+          </mesh>
+          <mesh position={[0, 1.53, 0.485]} scale={[0.075, 0.05, 0.04]}>
+            <sphereGeometry args={[1, 12, 10]} />
+            <meshBasicMaterial color="#201b1c" />
+          </mesh>
+          {isTiger ? (
+            <>
+              <mesh position={[-0.12, 1.99, 0.26]} rotation={[0, 0, -0.35]} scale={[0.035, 0.2, 0.045]}>
+                <sphereGeometry args={[1, 10, 8]} />
+                <meshBasicMaterial color="#242027" />
+              </mesh>
+              <mesh position={[0.12, 1.99, 0.26]} rotation={[0, 0, 0.35]} scale={[0.035, 0.2, 0.045]}>
+                <sphereGeometry args={[1, 10, 8]} />
+                <meshBasicMaterial color="#242027" />
+              </mesh>
+              <mesh position={[-0.27, 1.45, 0.17]} rotation={[0, 0, -0.25]} scale={[0.04, 0.22, 0.06]}>
+                <sphereGeometry args={[1, 10, 8]} />
+                <meshBasicMaterial color="#242027" />
+              </mesh>
+              <mesh position={[0.27, 1.45, 0.17]} rotation={[0, 0, 0.25]} scale={[0.04, 0.22, 0.06]}>
+                <sphereGeometry args={[1, 10, 8]} />
+                <meshBasicMaterial color="#242027" />
+              </mesh>
+            </>
+          ) : null}
+        </>
+      ) : null}
       <mesh position={[-0.48, 0.72, 0]} rotation={[0, 0, armLift + step * 0.22]} castShadow>
         <capsuleGeometry args={[0.12, 0.75, 4, 8]} />
-        <meshStandardMaterial color="#d7a47f" roughness={0.8} />
+        <meshStandardMaterial color={limbColor} roughness={0.8} />
       </mesh>
       <mesh position={[0.48, 0.72, 0]} rotation={[0, 0, -armLift - step * 0.22 + armWave]} castShadow>
         <capsuleGeometry args={[0.12, 0.75, 4, 8]} />
-        <meshStandardMaterial color="#d7a47f" roughness={0.8} />
+        <meshStandardMaterial color={limbColor} roughness={0.8} />
       </mesh>
       <mesh position={[-0.2, -0.35, 0]} rotation={[0, 0, step * 0.3]} castShadow>
         <capsuleGeometry args={[0.14, 0.72, 4, 8]} />
-        <meshStandardMaterial color="#262b39" roughness={0.85} />
+        <meshStandardMaterial color={trouserColor} roughness={0.85} />
       </mesh>
       <mesh position={[0.2, -0.35, 0]} rotation={[0, 0, -step * 0.3]} castShadow>
         <capsuleGeometry args={[0.14, 0.72, 4, 8]} />
-        <meshStandardMaterial color="#262b39" roughness={0.85} />
+        <meshStandardMaterial color={trouserColor} roughness={0.85} />
       </mesh>
       <mesh position={[0, 2.13, 0]}>
         <sphereGeometry args={[0.42, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.48]} />
         <meshStandardMaterial color="#26212b" roughness={0.9} />
       </mesh>
       {speaking ? (
-        <mesh position={[0, 1.58, 0.39]} scale={[0.09, 0.04 + Math.abs(Math.sin(time * 15)) * 0.09, 0.035]}>
+        <mesh
+          position={[0, 1.58, 0.39]}
+          scale={[
+            0.09,
+            0.035 + (typeof mouthStrength === "number" ? mouthStrength : Math.abs(Math.sin(time * 15))) * 0.11,
+            0.035,
+          ]}
+        >
           <sphereGeometry args={[1, 10, 8]} />
           <meshBasicMaterial color="#23191b" />
         </mesh>
@@ -854,7 +1142,7 @@ function EnvironmentDecor3D({ elements, time, palette }) {
   );
 }
 
-function ThreeWorld({ scene, palette, time, duration, audioCues }) {
+function ThreeWorld({ scene, palette, time, duration, audioCues, characterModels = {} }) {
   const characters = (scene.characters || []).slice(0, 3);
   const cast = characters.length ? characters : ["Narrator"];
   const environmentElements = environmentElementsFor(scene);
@@ -890,15 +1178,25 @@ function ThreeWorld({ scene, palette, time, duration, audioCues }) {
           color={palette.accent}
           motion={motionForCharacter(motionCues, character, time)}
           speaking={speech?.speaker.toLocaleLowerCase() === character.toLocaleLowerCase()}
+          mouthStrength={speech?.speaker.toLocaleLowerCase() === character.toLocaleLowerCase() ? speech.mouth_strength : 0}
+          modelFile={Object.entries(characterModels).find(
+            ([characterName]) => characterName.toLocaleLowerCase() === character.toLocaleLowerCase(),
+          )?.[1]}
         />
       ))}
     </ThreeCanvas>
   );
 }
 
-function Subtitle({ audioCues, time }) {
+function Subtitle({ audioCues, time, captionStyle = "standard" }) {
   const line = activeSpeech(audioCues, time);
-  if (!line) return null;
+  if (!line || captionStyle === "none") return null;
+  const elapsed = Math.max(0, time - line.start_seconds);
+  const cueProgress = Math.min(1, elapsed / Math.max(0.1, line.duration_seconds));
+  const kineticScale = captionStyle === "kinetic"
+    ? 0.96 + Math.sin(Math.min(1, cueProgress * 5) * Math.PI) * 0.04
+    : 1;
+  const minimal = captionStyle === "minimal";
 
   return (
     <div
@@ -910,14 +1208,15 @@ function Subtitle({ audioCues, time }) {
         display: "flex",
         flexDirection: "column",
         alignItems: "center",
-        gap: 6,
+        gap: minimal ? 3 : 6,
         textAlign: "center",
         fontFamily: '"Nirmala UI", "Segoe UI", Arial, sans-serif',
         textShadow: "0 3px 14px rgba(0,0,0,.9)",
+        transform: `scale(${kineticScale})`,
         zIndex: 7,
       }}
     >
-      {line.speaker ? (
+      {line.speaker && !minimal ? (
         <span
           style={{
             padding: "5px 13px",
@@ -935,11 +1234,11 @@ function Subtitle({ audioCues, time }) {
       <span
         style={{
           maxWidth: 860,
-          padding: "10px 18px",
-          borderRadius: 10,
-          background: "rgba(7,9,15,.82)",
+          padding: minimal ? "4px 0" : "10px 18px",
+          borderRadius: minimal ? 0 : 10,
+          background: minimal ? "rgba(7,9,15,.22)" : "rgba(7,9,15,.82)",
           color: "white",
-          fontSize: line.is_narration ? 32 : 38,
+          fontSize: minimal ? (line.is_narration ? 27 : 32) : (line.is_narration ? 32 : 38),
           fontWeight: 700,
           lineHeight: 1.18,
           overflowWrap: "break-word",
@@ -951,17 +1250,75 @@ function Subtitle({ audioCues, time }) {
   );
 }
 
-function StoryScene({ scene, index, sceneCount, animationStyle, title, audioCues }) {
+function StoryScene({
+  scene,
+  index,
+  sceneCount,
+  animationStyle,
+  title,
+  audioCues,
+  characterModels,
+  referenceProfile,
+}) {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const time = frame / fps;
   const duration = Math.max(0.1, Number(scene.duration_seconds) || 0.1);
   const palette = paletteFor(scene, index);
-  const fade = Math.min(0.35, duration / 4);
-  const opacity = interpolate(time, [0, fade, duration - fade, duration], [0, 1, 1, 0], {
-    extrapolateLeft: "clamp",
-    extrapolateRight: "clamp",
-  });
+  const editing = scene.editing || {};
+  const captionStyle = referenceProfile?.caption_style || "standard";
+  const colorFilter = REFERENCE_COLOR_FILTERS[referenceProfile?.color_treatment] || "none";
+  const transition = editing.transition_in || "fade";
+  const fade = transition === "fade" ? Math.min(0.35, duration / 4) : 0;
+  const opacity = fade
+    ? interpolate(time, [0, fade, duration - fade, duration], [0, 1, 1, 0], {
+        extrapolateLeft: "clamp",
+        extrapolateRight: "clamp",
+      })
+    : 1;
+  const cameraMotion = editing.camera_motion || "static";
+  const targetZoom = Math.min(1.25, Math.max(1, Number(editing.zoom) || 1));
+  const cameraZoom = cameraMotion === "pull_out"
+    ? interpolate(time, [0, duration], [targetZoom, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp" })
+    : ["push_in", "slow_push_in"].includes(cameraMotion)
+      ? interpolate(time, [0, duration], [1, targetZoom], { extrapolateLeft: "clamp", extrapolateRight: "clamp" })
+      : targetZoom;
+  const cameraX = cameraMotion === "pan_left"
+    ? interpolate(time, [0, duration], [24, -24], { extrapolateLeft: "clamp", extrapolateRight: "clamp" })
+    : cameraMotion === "pan_right"
+      ? interpolate(time, [0, duration], [-24, 24], { extrapolateLeft: "clamp", extrapolateRight: "clamp" })
+      : cameraMotion === "tracking"
+        ? Math.sin(time * 1.1) * 12
+        : 0;
+  const cameraY = transition === "whip"
+    ? interpolate(time, [0, Math.min(0.22, duration)], [42, 0], { extrapolateLeft: "clamp", extrapolateRight: "clamp" })
+    : 0;
+  const videoTrimIn = Math.max(0, Number(scene.source_video_trim_in_seconds) || 0);
+  const videoTrimOut = Math.max(videoTrimIn + 0.05, Number(scene.source_video_trim_out_seconds ?? scene.source_video_metadata?.duration_seconds ?? duration));
+  const videoPlaybackRate = clamp(Number(scene.source_video_playback_rate) || 1, 0.25, 4);
+  const videoSourceFrames = Math.max(1, Math.round((videoTrimOut - videoTrimIn) * fps));
+  const videoAudioEnabled = Boolean(scene.source_video_audio_enabled && scene.source_video_metadata?.has_audio);
+  const videoAudioFadeIn = Math.max(0, Number(scene.source_video_audio_fade_in_seconds) || 0);
+  const videoAudioFadeOut = Math.max(0, Number(scene.source_video_audio_fade_out_seconds) || 0);
+  const videoAudioFade = Math.min(
+    videoAudioFadeIn > 0 ? clamp(time / videoAudioFadeIn, 0, 1) : 1,
+    videoAudioFadeOut > 0 ? clamp((duration - time) / videoAudioFadeOut, 0, 1) : 1,
+  );
+  const videoAudioVolume = clamp(Number(scene.source_video_volume ?? 0.8), 0, 1) * videoAudioFade;
+  const audioTrimIn = Math.max(0, Number(scene.source_audio_trim_in_seconds) || 0);
+  const audioTrimOut = Math.max(audioTrimIn + 0.05, Number(scene.source_audio_trim_out_seconds ?? scene.source_audio_metadata?.duration_seconds ?? duration));
+  const audioPlaybackRate = clamp(Number(scene.source_audio_playback_rate) || 1, 0.25, 4);
+  const audioSourceFrames = Math.max(1, Math.round((audioTrimOut - audioTrimIn) * fps));
+  const audioOffset = Math.max(0, Number(scene.source_audio_offset_seconds) || 0);
+  const audioDuration = (audioTrimOut - audioTrimIn) / audioPlaybackRate;
+  const audioFadeIn = Math.max(0, Number(scene.source_audio_fade_in_seconds) || 0);
+  const audioFadeOut = Math.max(0, Number(scene.source_audio_fade_out_seconds) || 0);
+  const audioElapsed = time - audioOffset;
+  const audioFade = Math.min(
+    audioFadeIn > 0 ? clamp(audioElapsed / audioFadeIn, 0, 1) : 1,
+    audioFadeOut > 0 ? clamp((audioDuration - audioElapsed) / audioFadeOut, 0, 1) : 1,
+  );
+  const importedAudioVolume = clamp(Number(scene.source_audio_volume ?? 0.7), 0, 1) * audioFade;
 
   return (
     <AbsoluteFill
@@ -980,6 +1337,17 @@ function StoryScene({ scene, index, sceneCount, animationStyle, title, audioCues
           <Audio src={staticFile(cue.audio_file)} />
         </Sequence>
       ))}
+      {scene.source_audio ? (
+        <Sequence from={Math.round(audioOffset * fps)}>
+          <Audio
+            src={staticFile(scene.source_audio)}
+            trimBefore={Math.round(audioTrimIn * fps)}
+            durationInFrames={audioSourceFrames}
+            playbackRate={audioPlaybackRate}
+            volume={importedAudioVolume}
+          />
+        </Sequence>
+      ) : null}
       <div
         style={{
           position: "absolute",
@@ -1009,25 +1377,116 @@ function StoryScene({ scene, index, sceneCount, animationStyle, title, audioCues
           {String(index + 1).padStart(2, "0")} / {String(sceneCount).padStart(2, "0")}
         </div>
       </div>
-      {animationStyle === "3d" ? (
-        <ThreeWorld scene={scene} palette={palette} time={time} duration={duration} audioCues={audioCues} />
-      ) : (
-        <StickWorld
-          scene={scene}
-          sceneIndex={index}
-          palette={palette}
-          time={time}
-          duration={duration}
-          audioCues={audioCues}
-        />
-      )}
-      <Subtitle audioCues={audioCues} time={time} />
+      <div
+        style={{
+          position: "absolute",
+          inset: 0,
+          overflow: "hidden",
+          transform: `translate3d(${cameraX}px, ${cameraY}px, 0) scale(${cameraZoom})`,
+          transformOrigin: editing.shot_type === "insert" ? "50% 45%" : "50% 50%",
+          filter: colorFilter,
+        }}
+      >
+        {scene.source_video ? (
+          <Sequence
+            durationInFrames={videoSourceFrames}
+            trimBefore={Math.round(videoTrimIn * fps)}
+            playbackRate={videoPlaybackRate}
+            loop
+          >
+            <OffthreadVideo
+              src={staticFile(scene.source_video)}
+              muted={!videoAudioEnabled}
+              volume={videoAudioVolume}
+              style={{
+                position: "absolute",
+                inset: 0,
+                width: "100%",
+                height: "100%",
+                objectFit: scene.source_video_fit || "cover",
+              }}
+            />
+          </Sequence>
+        ) : animationStyle === "3d" ? (
+          <ThreeWorld
+            scene={scene}
+            palette={palette}
+            time={time}
+            duration={duration}
+            audioCues={audioCues}
+            characterModels={characterModels}
+          />
+        ) : (
+          <StickWorld
+            scene={scene}
+            sceneIndex={index}
+            palette={palette}
+            time={time}
+            duration={duration}
+            audioCues={audioCues}
+          />
+        )}
+      </div>
+      <Subtitle audioCues={audioCues} time={time} captionStyle={captionStyle} />
     </AbsoluteFill>
   );
 }
 
-export function StoryVideo({ title, animation_style, scenes, audio_cues = [] }) {
+export function StoryVideo({
+  title,
+  animation_style,
+  scenes,
+  audio_cues = [],
+  background_music = null,
+  background_music_volume = 0.16,
+  character_models = {},
+  reference_profile = {},
+}) {
+  const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
+  const sceneOffsets = [];
+  let sceneTime = 0;
+  for (const scene of scenes) {
+    sceneOffsets.push(sceneTime);
+    sceneTime += Math.max(0.1, Number(scene.duration_seconds) || 0.1);
+  }
+  const time = frame / fps;
+  const baseMusicVolume = Math.min(1, Math.max(0, Number(background_music_volume) || 0));
+  let duckFactor = 1;
+  for (const cue of audio_cues) {
+    const sceneStart = sceneOffsets[cue.scene_index] || 0;
+    const cueStart = sceneStart + Math.max(0, Number(cue.start_seconds) || 0);
+    const cueEnd = cueStart + Math.max(0, Number(cue.duration_seconds) || 0);
+    const fadeIn = 0.12;
+    const fadeOut = 0.22;
+    if (time >= cueStart && time < cueEnd) {
+      duckFactor = Math.min(duckFactor, 0.34);
+    } else if (time >= cueStart - fadeIn && time < cueStart) {
+      const progress = (time - (cueStart - fadeIn)) / fadeIn;
+      duckFactor = Math.min(duckFactor, 1 - progress * 0.66);
+    } else if (time >= cueEnd && time < cueEnd + fadeOut) {
+      const progress = (time - cueEnd) / fadeOut;
+      duckFactor = Math.min(duckFactor, 0.34 + progress * 0.66);
+    }
+  }
+  // Duck the background bed under imported SFX and enabled MP4 source audio too.
+  for (const [index, scene] of scenes.entries()) {
+    const sceneStart = sceneOffsets[index] || 0;
+    const sceneEnd = sceneStart + Math.max(0, Number(scene.duration_seconds) || 0);
+    const audioOffset = Math.max(0, Number(scene.source_audio_offset_seconds) || 0);
+    const trimIn = Math.max(0, Number(scene.source_audio_trim_in_seconds) || 0);
+    const trimOut = Number(scene.source_audio_trim_out_seconds ?? scene.source_audio_metadata?.duration_seconds ?? 0);
+    const rate = clamp(Number(scene.source_audio_playback_rate) || 1, 0.25, 4);
+    const audioEnd = sceneStart + audioOffset + Math.max(0, trimOut - trimIn) / rate;
+    const hasVideoAudio = Boolean(scene.source_video && scene.source_video_audio_enabled && scene.source_video_metadata?.has_audio);
+    if (scene.source_audio && time >= sceneStart + audioOffset && time < audioEnd) {
+      duckFactor = Math.min(duckFactor, 0.42);
+    }
+    if (hasVideoAudio && time >= sceneStart && time < sceneEnd) {
+      duckFactor = Math.min(duckFactor, 0.42);
+    }
+  }
+  const effectiveMusicVolume = baseMusicVolume * duckFactor;
   let from = 0;
   const content = scenes.map((scene, index) => {
     const durationInFrames = Math.max(1, Math.ceil(Number(scene.duration_seconds) * fps));
@@ -1043,10 +1502,23 @@ export function StoryVideo({ title, animation_style, scenes, audio_cues = [] }) 
           animationStyle={animation_style}
           title={title}
           audioCues={sceneAudioCues}
+          characterModels={character_models}
+          referenceProfile={reference_profile}
         />
       </Sequence>
     );
   });
 
-  return <AbsoluteFill style={{ backgroundColor: "#151a25" }}>{content}</AbsoluteFill>;
+  return (
+    <AbsoluteFill style={{ backgroundColor: "#151a25" }}>
+      {content}
+      {background_music ? (
+        <Audio
+          src={staticFile(background_music)}
+          volume={effectiveMusicVolume}
+          loop
+        />
+      ) : null}
+    </AbsoluteFill>
+  );
 }

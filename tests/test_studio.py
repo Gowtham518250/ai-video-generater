@@ -4,6 +4,7 @@ import tempfile
 import unittest
 import json
 import os
+import struct
 import wave
 from pathlib import Path
 from threading import Thread
@@ -65,6 +66,40 @@ def valid_script(language_code="en", scene_count=1):
             for index in range(1, scene_count + 1)
         ],
     }
+
+
+
+def minimal_glb(external_image_uri=None):
+    document = {
+        "asset": {"version": "2.0", "generator": "Studio test fixture"},
+        "buffers": [{"byteLength": 36}],
+        "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 36}],
+        "accessors": [{
+            "bufferView": 0,
+            "componentType": 5126,
+            "count": 3,
+            "type": "VEC3",
+            "min": [-1, -1, -1],
+            "max": [1, 1, 1],
+        }],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+        "nodes": [{"mesh": 0}],
+        "scenes": [{"nodes": [0]}],
+        "scene": 0,
+    }
+    if external_image_uri:
+        document["images"] = [{"uri": external_image_uri}]
+    json_chunk = json.dumps(document, separators=(",", ":")).encode("utf-8")
+    json_chunk += b" " * ((4 - len(json_chunk) % 4) % 4)
+    binary_chunk = b"\\x00" * 36
+    total_length = 12 + 8 + len(json_chunk) + 8 + len(binary_chunk)
+    return (
+        struct.pack("<4sII", b"glTF", 2, total_length)
+        + struct.pack("<II", len(json_chunk), 0x4E4F534A)
+        + json_chunk
+        + struct.pack("<II", len(binary_chunk), 0x004E4942)
+        + binary_chunk
+    )
 
 
 def valid_generation_result():
@@ -144,9 +179,114 @@ class GenerationValidationTests(unittest.TestCase):
         self.assertEqual(result["selected_concept_id"], "concept_2")
         self.assertEqual(result["concepts"][1]["overall_score"], 8)
 
+    def test_accepts_explicit_motion_keyframe_timing_and_easing(self):
+        script = valid_script()
+        script["scenes"][0]["motion_cues"] = [{
+            "character": "Mira",
+            "action": "wave",
+            "dialogue_index": None,
+            "phase": "during",
+            "start_seconds": 1.5,
+            "duration_seconds": 2.5,
+            "easing": "ease_out",
+            "intensity": 1.4,
+        }]
+        clean = studio.validate_script(script, "en")
+        cue = clean["scenes"][0]["motion_cues"][0]
+        self.assertEqual(cue["start_seconds"], 1.5)
+        self.assertEqual(cue["duration_seconds"], 2.5)
+        self.assertEqual(cue["easing"], "ease_out")
+        self.assertEqual(cue["intensity"], 1.4)
+
+    def test_rejects_motion_keyframe_outside_scene_duration(self):
+        script = valid_script()
+        script["scenes"][0]["motion_cues"] = [{
+            "character": "Mira",
+            "action": "wave",
+            "dialogue_index": None,
+            "phase": "during",
+            "start_seconds": 10,
+            "duration_seconds": 3,
+        }]
+        with self.assertRaisesRegex(studio.StudioError, "fit inside"):
+            studio.validate_script(script, "en")
+
+    def test_rejects_invalid_motion_easing_and_intensity(self):
+        for key, value in (("easing", "bounce"), ("intensity", 2.5)):
+            with self.subTest(key=key):
+                script = valid_script()
+                script["scenes"][0]["motion_cues"] = [{
+                    "character": "Mira",
+                    "action": "wave",
+                    "dialogue_index": None,
+                    "phase": "during",
+                    key: value,
+                }]
+                with self.assertRaises(studio.StudioError):
+                    studio.validate_script(script, "en")
+
+    def test_validates_structured_scene_editing_directives(self):
+        script = valid_script()
+        script["scenes"][0].update({
+            "editing_intent": "reveal",
+            "emotional_tone": "suspense",
+            "shot_preference": "close_up",
+            "camera_preference": "slow_push_in",
+            "transition_preference": "fade",
+        })
+        clean = studio.validate_script(script, "en")
+        self.assertEqual(clean["scenes"][0]["editing_intent"], "reveal")
+        self.assertEqual(clean["scenes"][0]["camera_preference"], "slow_push_in")
+
+    def test_rejects_unknown_structured_scene_editing_directive(self):
+        script = valid_script()
+        script["scenes"][0]["camera_preference"] = "random_zoom"
+        with self.assertRaisesRegex(studio.StudioError, "camera preference"):
+            studio.validate_script(script, "en")
+
+    def test_accepts_valid_character_model_assignment(self):
+        script = valid_script()
+        model_path = "studio-character-models/" + "a" * 32 + "/" + "b" * 32 + ".glb"
+        script["character_models"] = {"Mira": model_path}
+        clean = studio.validate_script(script, "en")
+        self.assertEqual(clean["character_models"]["Mira"], model_path)
+
+    def test_rejects_invalid_or_unknown_character_model_assignment(self):
+        for assignment in (
+            {"Mira": "../../outside.glb"},
+            {"Unknown": "studio-character-models/" + "a" * 32 + "/" + "b" * 32 + ".glb"},
+        ):
+            with self.subTest(assignment=assignment):
+                script = valid_script()
+                script["character_models"] = assignment
+                with self.assertRaises(studio.StudioError):
+                    studio.validate_script(script, "en")
+
     def test_rejects_script_in_wrong_language(self):
         with self.assertRaisesRegex(studio.StudioError, "language"):
             studio.validate_script(valid_script("te"), "en")
+
+    def test_validates_per_character_sarvam_voice_settings(self):
+        script = valid_script()
+        script["voice_settings"] = {
+            "Mira": {"pace": 1.15, "pitch": -0.1, "loudness": 1.1, "temperature": 0.7}
+        }
+        clean = studio.validate_script(script, "en")
+        self.assertEqual(clean["voice_settings"]["Mira"]["pace"], 1.15)
+        self.assertEqual(clean["voice_settings"]["Mira"]["pitch"], -0.1)
+
+    def test_rejects_out_of_range_voice_settings(self):
+        for key, value in (
+            ("pace", 2.1),
+            ("pitch", -0.6),
+            ("loudness", 0.05),
+            ("temperature", 1.1),
+        ):
+            with self.subTest(key=key):
+                script = valid_script()
+                script["voice_settings"] = {"Mira": {key: value}}
+                with self.assertRaisesRegex(studio.StudioError, "Voice setting"):
+                    studio.validate_script(script, "en")
 
     def test_derives_missing_or_overlong_visual_instructions_from_scene(self):
         for value in (None, "", "too long " * 300):
@@ -365,8 +505,13 @@ class SpeechAudioTests(unittest.TestCase):
                 ),
                 patch.object(studio, "urlopen", return_value=FakeResponse()) as request,
             ):
-                first_audio, duration = studio._sarvam_dialogue_audio("Hello there.", "en")
-                second_audio, cached_duration = studio._sarvam_dialogue_audio("Hello there.", "en")
+                voice_settings = {"pace": 1.2, "pitch": -0.1, "loudness": 1.1, "temperature": 0.7}
+                first_audio, duration = studio._sarvam_dialogue_audio(
+                    "Hello there.", "en", voice_settings=voice_settings
+                )
+                second_audio, cached_duration = studio._sarvam_dialogue_audio(
+                    "Hello there.", "en", voice_settings=voice_settings
+                )
 
         self.assertEqual(first_audio, audio_data)
         self.assertEqual(second_audio, audio_data)
@@ -374,6 +519,94 @@ class SpeechAudioTests(unittest.TestCase):
         self.assertAlmostEqual(cached_duration, 0.75, places=2)
         request.assert_called_once()
         self.assertEqual(request.call_args.args[0].get_header("Api-subscription-key"), "test-key")
+        sent_payload = json.loads(request.call_args.args[0].data.decode("utf-8"))
+        self.assertEqual(sent_payload["pace"], 1.2)
+        self.assertEqual(sent_payload["pitch"], -0.1)
+        self.assertEqual(sent_payload["loudness"], 1.1)
+        self.assertEqual(sent_payload["temperature"], 0.7)
+
+    def test_wav_mouth_envelope_measures_speech_energy(self):
+        buffer = io.BytesIO()
+        sample_rate = 8000
+        with wave.open(buffer, "wb") as audio_file:
+            audio_file.setnchannels(1)
+            audio_file.setsampwidth(2)
+            audio_file.setframerate(sample_rate)
+            audio_file.writeframes(b"\x00\x00" * 480)
+            audio_file.writeframes(b"\xff\x7f" * 480)
+            audio_file.writeframes(b"\x00\x00" * 480)
+        envelope = studio._wav_mouth_envelope(buffer.getvalue(), window_seconds=0.06)
+        self.assertGreaterEqual(len(envelope), 3)
+        self.assertEqual(envelope[0], 0.0)
+        self.assertGreater(envelope[1], 0.9)
+        self.assertEqual(envelope[2], 0.0)
+
+    def test_sarvam_voice_settings_are_range_checked(self):
+        defaults = studio._normalize_sarvam_voice_settings()
+        self.assertEqual(defaults, {
+            "pace": 1.0,
+            "pitch": 0.0,
+            "loudness": 1.0,
+            "temperature": 0.6,
+        })
+        with self.assertRaisesRegex(studio.StudioError, "pace"):
+            studio._normalize_sarvam_voice_settings({"pace": 2.1})
+
+    def test_sarvam_current_language_and_default_speaker_mappings(self):
+        expected = {
+            "gu": ("gu-IN", "pooja_gu_conversational"),
+            "ml": ("ml-IN", "shubh_enhi_ads"),
+            "od": ("od-IN", "shubh_enhi_ads"),
+            "pa": ("pa-IN", "harpreet_pa_narration"),
+        }
+        with patch.object(
+            studio,
+            "_configuration",
+            return_value={
+                "SARVAM_API_KEY": "test-key",
+                "SARVAM_TTS_MODEL": "bulbul:v4-flash",
+            },
+        ):
+            for language_code, (language_name, speaker_name) in expected.items():
+                with self.subTest(language=language_code):
+                    _api_key, model, mapped_language, speaker = studio._sarvam_settings(language_code)
+                    self.assertEqual(model, "bulbul:v4-flash")
+                    self.assertEqual(mapped_language, language_name)
+                    self.assertEqual(speaker, speaker_name)
+
+    def test_sarvam_rejects_model_mismatched_or_mixed_case_speaker_ids(self):
+        with patch.object(
+            studio,
+            "_configuration",
+            return_value={
+                "SARVAM_API_KEY": "test-key",
+                "SARVAM_TTS_MODEL": "bulbul:v4-flash",
+            },
+        ):
+            with self.assertRaisesRegex(studio.StudioError, "lowercase"):
+                studio._sarvam_settings("gu", "Pooja_GU_Conversational")
+            with self.assertRaisesRegex(studio.StudioError, "requires a persona"):
+                studio._sarvam_settings("gu", "pooja")
+        with patch.object(
+            studio,
+            "_configuration",
+            return_value={
+                "SARVAM_API_KEY": "test-key",
+                "SARVAM_TTS_MODEL": "bulbul:v3",
+            },
+        ):
+            with self.assertRaisesRegex(studio.StudioError, "uses short speaker IDs"):
+                studio._sarvam_settings("gu", "pooja_gu_conversational")
+            api_key, model, language_code, speaker = studio._sarvam_settings("gu", "pooja")
+            self.assertEqual(model, "bulbul:v3")
+            self.assertEqual(language_code, "gu-IN")
+            self.assertEqual(speaker, "pooja")
+
+    def test_script_voice_profiles_reject_mixed_case_speaker_ids(self):
+        script = valid_script()
+        script["voice_profiles"] = {"Mira": "Pooja_GU_Conversational"}
+        with self.assertRaisesRegex(studio.StudioError, "lowercase"):
+            studio.validate_script(script, "en")
 
     def test_sarvam_configuration_errors_are_explicit(self):
         with patch.object(studio, "_configuration", return_value={}):
@@ -497,6 +730,34 @@ class SpeechAudioTests(unittest.TestCase):
         self.assertTrue(narration_file_exists)
 
 
+class GlbValidationTests(unittest.TestCase):
+    def test_accepts_self_contained_glb_with_mesh_and_binary_data(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "character.glb"
+            payload = minimal_glb()
+            path.write_bytes(payload)
+            result = studio._validate_glb_file(path, len(payload))
+        self.assertEqual(result["mesh_count"], 1)
+        self.assertEqual(result["node_count"], 1)
+
+    def test_rejects_glb_with_external_texture_dependency(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "character.glb"
+            payload = minimal_glb("textures/skin.png")
+            path.write_bytes(payload)
+            with self.assertRaisesRegex(studio.StudioError, "self-contained"):
+                studio._validate_glb_file(path, len(payload))
+
+    def test_rejects_glb_with_mismatched_declared_size(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "character.glb"
+            payload = bytearray(minimal_glb())
+            payload[8:12] = struct.pack("<I", len(payload) + 4)
+            path.write_bytes(payload)
+            with self.assertRaisesRegex(studio.StudioError, "valid glTF 2.0"):
+                studio._validate_glb_file(path, len(payload))
+
+
 class ProjectPersistenceTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
@@ -542,6 +803,44 @@ class ProjectPersistenceTests(unittest.TestCase):
         self.assertNotIn("groq-test-secret", body)
         self.assertNotIn("sarvam-test-secret", body)
 
+    def test_render_preflight_blocks_missing_sarvam_key_and_warns_if_media_tools_are_missing(self):
+        project_id = self.create_project()
+        with studio._connect() as connection:
+            connection.execute("UPDATE projects SET status='approved' WHERE id=?", (project_id,))
+        project = studio.get_project(project_id)
+        renderer_dir = Path(self.temporary.name) / "renderer"
+        (renderer_dir / "node_modules" / "@remotion" / "renderer").mkdir(parents=True)
+        with (
+            patch.object(studio, "_configuration", return_value={}),
+            patch.object(studio, "_render_props", return_value={}),
+            patch.object(studio.shutil, "which", side_effect=lambda name: "node.exe" if name == "node" else None),
+            patch.object(studio, "RENDERER_DIR", renderer_dir),
+        ):
+            report = studio._render_preflight(project)
+        checks = {item["id"]: item for item in report["checks"]}
+        self.assertFalse(report["ok"])
+        self.assertFalse(checks["sarvam_voice"]["ok"])
+        self.assertFalse(checks["media_tools"]["blocking"])
+        self.assertTrue(report["blockers"])
+
+    def test_render_preflight_accepts_valid_local_voice_and_asset_settings(self):
+        project_id = self.create_project()
+        with studio._connect() as connection:
+            connection.execute("UPDATE projects SET status='approved' WHERE id=?", (project_id,))
+        project = studio.get_project(project_id)
+        renderer_dir = Path(self.temporary.name) / "renderer"
+        (renderer_dir / "node_modules" / "@remotion" / "renderer").mkdir(parents=True)
+        with (
+            patch.object(studio, "_configuration", return_value={"SARVAM_API_KEY": "local-test-key"}),
+            patch.object(studio, "_sarvam_settings", return_value=("local-test-key", "bulbul:v4-flash", "en-IN", "simran_en_customer")),
+            patch.object(studio, "_render_props", return_value={}),
+            patch.object(studio.shutil, "which", side_effect=lambda name: f"/tools/{name}" if name in {"node", "ffmpeg", "ffprobe"} else None),
+            patch.object(studio, "RENDERER_DIR", renderer_dir),
+        ):
+            report = studio._render_preflight(project)
+        self.assertTrue(report["ok"])
+        self.assertFalse(report["blockers"])
+        self.assertTrue(next(item for item in report["checks"] if item["id"] == "assets")["ok"])
     def test_saves_and_reopens_a_project(self):
         payload = studio.normalize_generation_payload(generation_payload())
         result = studio._validate_generation_result(valid_generation_result(), "en")
@@ -568,6 +867,145 @@ class ProjectPersistenceTests(unittest.TestCase):
         self.assertEqual(project["title"], "Edited Lantern Story")
         self.assertEqual(project["status"], "script_ready")
 
+    def test_reference_profile_and_background_music_survive_script_edits(self):
+        project_id = self.create_project()
+        project = studio.get_project(project_id)
+        script = project["script"]
+        script["reference_profile"] = {
+            "camera_bias": "slow_push",
+            "shot_bias": "balanced",
+            "transition_bias": "cut",
+            "pacing": "medium",
+            "caption_style": "standard",
+            "color_treatment": "cinematic",
+            "effect_density": "low",
+            "confidence": 0.8,
+            "observations": ["Steady documentary framing."],
+        }
+        script["background_music"] = (
+            "studio-audio-assets/" + "a" * 32 + "/background_" + "b" * 32 + ".mp3"
+        )
+        script["background_music_volume"] = 0.14
+        studio._update_project_script(project_id, script)
+
+        replacement = valid_script()
+        replacement["title"] = "Edited with media assets"
+        updated = studio._save_edited_script(project_id, {"script": replacement})
+        self.assertEqual(updated["script"]["reference_profile"]["camera_bias"], "slow_push")
+        self.assertTrue(updated["script"]["background_music"].endswith(".mp3"))
+        self.assertEqual(updated["script"]["background_music_volume"], 0.14)
+        renderer_dir = Path(self.temporary.name) / "renderer"
+        music_file = renderer_dir / "public" / updated["script"]["background_music"]
+        music_file.parent.mkdir(parents=True, exist_ok=True)
+        music_file.write_bytes(b"ID3test-audio")
+        with patch.object(studio, "RENDERER_DIR", renderer_dir):
+            render_props = studio._render_props(updated)
+        self.assertEqual(render_props["reference_profile"]["camera_bias"], "slow_push")
+
+    def test_shared_character_model_can_be_reused_in_another_project(self):
+        first_project_id = self.create_project()
+        second_project_id = self.create_project()
+        asset_id = "b" * 32
+        relative_path = (
+            "studio-character-models/"
+            + studio.CHARACTER_LIBRARY_FOLDER
+            + "/"
+            + asset_id
+            + ".glb"
+        )
+        now = studio._utc_now()
+        with studio._connect() as connection:
+            connection.execute(
+                "INSERT INTO character_model_library "
+                "(id,display_name,relative_path,metadata_json,created_at,updated_at) "
+                "VALUES (?,?,?,?,?,?)",
+                (
+                    asset_id,
+                    "Mira rig",
+                    relative_path,
+                    json.dumps({"mesh_count": 1, "animation_count": 3}),
+                    now,
+                    now,
+                ),
+            )
+        renderer_dir = Path(self.temporary.name) / "renderer"
+        model_path = renderer_dir / "public" / relative_path
+        model_path.parent.mkdir(parents=True, exist_ok=True)
+        model_path.write_bytes(b"glTF-test-model")
+
+        with patch.object(studio, "RENDERER_DIR", renderer_dir):
+            first = studio._assign_character_model_to_project(
+                first_project_id, "Mira", asset_id
+            )
+            second = studio._assign_character_model_to_project(
+                second_project_id, "Mira", asset_id
+            )
+            props = studio._render_props(second)
+
+        self.assertEqual(first["script"]["character_models"]["Mira"], relative_path)
+        self.assertEqual(second["script"]["character_models"]["Mira"], relative_path)
+        self.assertEqual(props["character_models"]["Mira"], relative_path)
+        self.assertEqual(second["character_library"][0]["id"], asset_id)
+        self.assertEqual(second["character_library"][0]["metadata"]["animation_count"], 3)
+
+    def test_render_props_validates_and_returns_background_music(self):
+        project_id = self.create_project()
+        project = studio.get_project(project_id)
+        relative = "studio-audio-assets/" + "a" * 32 + "/background_" + "b" * 32 + ".mp3"
+        script = project["script"]
+        script["background_music"] = relative
+        script["background_music_volume"] = 0.2
+        studio._update_project_script(project_id, script)
+        project = studio.get_project(project_id)
+
+        renderer_dir = Path(self.temporary.name) / "renderer"
+        music_path = renderer_dir / "public" / relative
+        music_path.parent.mkdir(parents=True)
+        music_path.write_bytes(b"ID3test-audio")
+        with patch.object(studio, "RENDERER_DIR", renderer_dir):
+            props = studio._render_props(project)
+        self.assertEqual(props["background_music"], relative)
+        self.assertEqual(props["background_music_volume"], 0.2)
+
+    def test_database_migrates_render_quality_report_column(self):
+        with studio._connect() as connection:
+            columns = {
+                row["name"] for row in connection.execute("PRAGMA table_info(render_jobs)").fetchall()
+            }
+        self.assertIn("qa_report_json", columns)
+        with studio._connect() as connection:
+            row = connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='reference_profiles'"
+            ).fetchone()
+        self.assertIsNotNone(row)
+
+    def test_render_props_validates_and_returns_scene_audio_assets(self):
+        project_id = self.create_project()
+        project = studio.get_project(project_id)
+        scene = project["script"]["scenes"][0]
+        relative = "studio-scene-audio/" + "a" * 32 + "/scene_1_" + "b" * 32 + ".wav"
+        scene["source_audio"] = relative
+        scene["source_audio_volume"] = 0.55
+        scene["source_audio_offset_seconds"] = 0.5
+        studio._update_project_script(project_id, project["script"])
+        project = studio.get_project(project_id)
+
+        renderer_dir = Path(self.temporary.name) / "renderer"
+        audio_path = renderer_dir / "public" / relative
+        audio_path.parent.mkdir(parents=True)
+        audio_path.write_bytes(b"RIFF" + b"\x00" * 4 + b"WAVE")
+        with patch.object(studio, "RENDERER_DIR", renderer_dir):
+            props = studio._render_props(project)
+        self.assertEqual(props["scenes"][0]["source_audio"], relative)
+        self.assertEqual(props["scenes"][0]["source_audio_volume"], 0.55)
+        self.assertEqual(props["scenes"][0]["source_audio_offset_seconds"], 0.5)
+
+    def test_scene_audio_asset_path_rejects_untrusted_paths(self):
+        script = valid_script()
+        script["scenes"][0]["source_audio"] = "../../secrets.wav"
+        with self.assertRaisesRegex(studio.StudioError, "audio asset path"):
+            studio.validate_script(script, "en")
+
     def test_render_requires_approved_script(self):
         project_id = self.create_project()
         renderer_dir = Path(self.temporary.name) / "renderer"
@@ -592,6 +1030,7 @@ class ProjectPersistenceTests(unittest.TestCase):
         with (
             patch.object(studio, "RENDERER_DIR", renderer_dir),
             patch.object(studio.shutil, "which", return_value="node"),
+            patch.object(studio, "_render_preflight", return_value={"ok": True, "blockers": []}),
             patch.object(studio.RENDER_EXECUTOR, "submit", return_value=completed_future) as submit,
         ):
             render_id = studio._create_render_job(project_id)
@@ -605,7 +1044,7 @@ class ProjectPersistenceTests(unittest.TestCase):
 
     def test_range_video_route_streams_saved_mp4(self):
         project_id = self.create_project()
-        render_id = "render-test"
+        render_id = "a" * 32
         output_filename = f"story_{render_id}.mp4"
         video_bytes = b"0123456789" * 200
         studio.RENDER_OUTPUT_DIR.mkdir(parents=True)
@@ -656,6 +1095,261 @@ class ProjectPersistenceTests(unittest.TestCase):
         self.assertNotIn("do-not-log", logged_text)
         self.assertIn("token=[redacted]", logged_text)
 
+
+
+
+class ImportedMediaTimelineValidationTests(unittest.TestCase):
+    def _script_with_video(self):
+        script = valid_script()
+        scene = script["scenes"][0]
+        scene["source_video"] = "studio-clips/" + "a" * 32 + "/scene_1.mp4"
+        scene["source_video_metadata"] = {
+            "duration_seconds": 20.0, "width": 1920, "height": 1080, "fps": 30.0,
+            "has_video": True, "has_audio": True, "video_codec": "h264", "audio_codec": "aac",
+        }
+        scene["source_video_trim_in_seconds"] = 2.0
+        scene["source_video_trim_out_seconds"] = 18.0
+        scene["source_video_playback_rate"] = 1.5
+        scene["source_video_fit"] = "contain"
+        scene["source_video_audio_enabled"] = True
+        scene["source_video_volume"] = 0.6
+        return script
+
+    def test_imported_video_controls_are_normalized(self):
+        scene = studio.validate_script(self._script_with_video(), "en")["scenes"][0]
+        self.assertEqual(scene["source_video_trim_in_seconds"], 2.0)
+        self.assertEqual(scene["source_video_trim_out_seconds"], 18.0)
+        self.assertEqual(scene["source_video_playback_rate"], 1.5)
+        self.assertEqual(scene["source_video_fit"], "contain")
+        self.assertTrue(scene["source_video_audio_enabled"])
+        self.assertEqual(scene["source_video_volume"], 0.6)
+        self.assertEqual(scene["source_video_metadata"]["width"], 1920)
+
+    def test_imported_video_rejects_invalid_controls(self):
+        cases = (
+            ({"source_video_trim_in_seconds": 19.0}, "video trim range"),
+            ({"source_video_trim_out_seconds": 21.0}, "video trim range"),
+            ({"source_video_playback_rate": 0.1}, "video playback rate"),
+            ({"source_video_fit": "stretch"}, "video fit"),
+            ({"source_video_audio_enabled": "yes"}, "video-audio toggle"),
+            ({"source_video_volume": 1.2}, "video audio volume"),
+            ({"source_video_audio_fade_in_seconds": -0.1}, "video audio fade-in"),
+        )
+        for changes, message in cases:
+            with self.subTest(changes=changes):
+                script = self._script_with_video()
+                script["scenes"][0].update(changes)
+                with self.assertRaisesRegex(studio.StudioError, message):
+                    studio.validate_script(script, "en")
+
+    def test_imported_audio_trim_speed_and_fades_are_normalized(self):
+        script = valid_script()
+        scene = script["scenes"][0]
+        scene["source_audio"] = "studio-scene-audio/" + "b" * 32 + "/scene_1_" + "c" * 32 + ".mp3"
+        scene["source_audio_metadata"] = {
+            "duration_seconds": 8.0, "width": None, "height": None, "fps": None,
+            "has_video": False, "has_audio": True, "video_codec": "unknown", "audio_codec": "mp3",
+        }
+        scene["source_audio_trim_in_seconds"] = 1.0
+        scene["source_audio_trim_out_seconds"] = 7.0
+        scene["source_audio_playback_rate"] = 0.8
+        scene["source_audio_fade_in_seconds"] = 0.2
+        scene["source_audio_fade_out_seconds"] = 0.3
+        clean = studio.validate_script(script, "en")["scenes"][0]
+        self.assertEqual(clean["source_audio_trim_in_seconds"], 1.0)
+        self.assertEqual(clean["source_audio_trim_out_seconds"], 7.0)
+        self.assertEqual(clean["source_audio_playback_rate"], 0.8)
+        self.assertEqual(clean["source_audio_fade_in_seconds"], 0.2)
+        scene["source_audio_trim_out_seconds"] = 8.5
+        with self.assertRaisesRegex(studio.StudioError, "audio trim range"):
+            studio.validate_script(script, "en")
+
+
+class ImportedMediaUploadProbeTests(unittest.TestCase):
+    def test_probe_media_asset_reports_streams_and_dimensions(self):
+        from media_analysis import probe_media_asset
+        import media_analysis
+        import subprocess
+        payload = {
+            "format": {"duration": "12.5"},
+            "streams": [
+                {"codec_type": "video", "codec_name": "h264", "width": 1920, "height": 1080, "avg_frame_rate": "30/1"},
+                {"codec_type": "audio", "codec_name": "aac"},
+            ],
+        }
+        with tempfile.NamedTemporaryFile(suffix=".mp4") as media:
+            with (
+                patch.object(media_analysis, "_binary", return_value="ffprobe"),
+                patch.object(media_analysis, "_run", return_value=subprocess.CompletedProcess([], 0, json.dumps(payload), "")),
+                patch.object(media_analysis, "_extract_audio_waveform", return_value=[]),
+            ):
+                metadata = probe_media_asset(media.name)
+        self.assertEqual(metadata["duration_seconds"], 12.5)
+        self.assertEqual(metadata["width"], 1920)
+        self.assertTrue(metadata["has_video"])
+        self.assertTrue(metadata["has_audio"])
+        self.assertEqual(metadata["fps"], 30.0)
+
+
+
+
+class ReferenceShotSamplingTests(unittest.TestCase):
+    def test_sampler_uses_detected_shot_midpoints(self):
+        from media_analysis import select_reference_sample_times
+        self.assertEqual(select_reference_sample_times(30.0, [5.0, 10.0]), [2.5, 7.5, 20.0])
+
+    def test_sampler_caps_many_short_shots(self):
+        from media_analysis import select_reference_sample_times
+        timestamps = select_reference_sample_times(41.0, [float(value) for value in range(1, 40)], max_samples=12)
+        self.assertEqual(len(timestamps), 12)
+        self.assertEqual(timestamps, sorted(timestamps))
+        self.assertTrue(all(0 < timestamp < 41 for timestamp in timestamps))
+
+
+class RenderOutputQualityTests(unittest.TestCase):
+    def test_quality_report_checks_resolution_loudness_and_silence(self):
+        from media_analysis import inspect_rendered_video
+        import media_analysis
+        import subprocess
+        probe = json.dumps({
+            "format": {"duration": "8.0"},
+            "streams": [
+                {"codec_type": "video", "codec_name": "h264", "width": 1080, "height": 1920, "r_frame_rate": "30/1"},
+                {"codec_type": "audio", "codec_name": "aac"},
+            ],
+        })
+        with tempfile.NamedTemporaryFile(suffix=".mp4") as output:
+            output.write(b"x" * 2048)
+            output.flush()
+            mocked_runs = [
+                subprocess.CompletedProcess([], 0, probe, ""),
+                subprocess.CompletedProcess([], 0, "", ""),
+                subprocess.CompletedProcess([], 0, "", "mean_volume: -14.0 dB\nsilence_start: 1.0\nsilence_end: 4.0\n"),
+            ]
+            with (
+                patch.object(media_analysis, "_binary", side_effect=["ffprobe", "ffmpeg"]),
+                patch.object(media_analysis, "_run", side_effect=mocked_runs),
+            ):
+                report = inspect_rendered_video(output.name, expected_duration=8.0)
+        self.assertTrue(report["checks"]["resolution_match"])
+        self.assertTrue(report["checks"]["duration_match"])
+        self.assertEqual(report["mean_audio_volume_db"], -14.0)
+        self.assertEqual(report["audio_silence_segments"][0]["duration_seconds"], 3.0)
+        self.assertTrue(any("silent audio section" in warning for warning in report["warnings"]))
+
+
+
+
+class RenderJobControlTests(unittest.TestCase):
+    def test_cancel_running_render_sets_event_and_status(self):
+        render_id = "d" * 32
+        event = studio.threading.Event()
+        process = type("ProcessStub", (), {"poll": lambda self: None, "terminate": lambda self: setattr(self, "terminated", True)})()
+        process.terminated = False
+        running = {"id": render_id, "status": "running"}
+        cancelled = {"id": render_id, "status": "cancelled"}
+        with (
+            patch.object(studio, "_get_render", side_effect=[running, cancelled]),
+            patch.object(studio, "_set_render") as set_render,
+            patch.dict(studio.RENDER_CANCEL_EVENTS, {render_id: event}),
+            patch.dict(studio.RENDER_PROCESSES, {render_id: process}),
+        ):
+            result = studio._cancel_render_job(render_id)
+        self.assertTrue(event.is_set())
+        self.assertTrue(process.terminated)
+        self.assertEqual(result["status"], "cancelled")
+        set_render.assert_called_once_with(render_id, "cancelled", "Render cancelled by the user.")
+
+    def test_only_failed_or_cancelled_renders_can_be_retried(self):
+        render = {"id": "e" * 32, "project_id": "project-id", "status": "succeeded"}
+        with patch.object(studio, "_get_render", return_value=render):
+            with self.assertRaisesRegex(ValueError, "Only failed or cancelled"):
+                studio._retry_render_job(render["id"])
+
+    def test_failed_render_retry_creates_a_new_render_job(self):
+        render = {"id": "f" * 32, "project_id": "project-id", "status": "failed"}
+        with (
+            patch.object(studio, "_get_render", return_value=render),
+            patch.object(studio, "_create_render_job", return_value="a" * 32) as create,
+        ):
+            result = studio._retry_render_job(render["id"])
+        self.assertEqual(result, "a" * 32)
+        create.assert_called_once_with("project-id")
+
+
+
+
+class AIJobControlTests(unittest.TestCase):
+    def test_cancel_running_ai_job_sets_event_and_status(self):
+        job_id = "b" * 32
+        event = studio.threading.Event()
+        running = {"id": job_id, "status": "running"}
+        cancelled = {"id": job_id, "status": "cancelled"}
+        with (
+            patch.object(studio, "_get_job", side_effect=[running, cancelled]),
+            patch.object(studio, "_set_job") as set_job,
+            patch.dict(studio.JOB_CANCEL_EVENTS, {job_id: event}),
+        ):
+            result = studio._cancel_job(job_id)
+        self.assertTrue(event.is_set())
+        self.assertEqual(result["status"], "cancelled")
+        set_job.assert_called_once_with(job_id, "cancelled", "AI job cancelled by the user.")
+
+    def test_completed_ai_job_cannot_be_cancelled(self):
+        job = {"id": "c" * 32, "status": "succeeded"}
+        with patch.object(studio, "_get_job", return_value=job):
+            with self.assertRaisesRegex(ValueError, "Only queued or running"):
+                studio._cancel_job(job["id"])
+
+    def test_retry_failed_ai_job_creates_new_task_from_saved_payload(self):
+        job_id = "d" * 32
+        job = {"id": job_id, "status": "failed"}
+        payload = ("regenerate_scene", "project-id", {"scene_index": 0, "instruction": "Improve continuity."})
+        with (
+            patch.object(studio, "_get_job", return_value=job),
+            patch.object(studio, "_get_job_retry_payload", return_value=payload),
+            patch.object(studio, "_new_job", return_value="e" * 32) as create,
+        ):
+            result = studio._retry_job(job_id)
+        self.assertEqual(result, "e" * 32)
+        create.assert_called_once_with("regenerate_scene", {"scene_index": 0, "instruction": "Improve continuity."}, "project-id")
+
+    def test_successful_ai_job_cannot_be_retried(self):
+        job = {"id": "f" * 32, "status": "succeeded"}
+        with patch.object(studio, "_get_job", return_value=job):
+            with self.assertRaisesRegex(ValueError, "Only failed or cancelled"):
+                studio._retry_job(job["id"])
+
+
+
+class ImportedAudioWaveformTests(unittest.TestCase):
+    def test_extract_waveform_returns_bounded_normalized_bins(self):
+        from media_analysis import _extract_audio_waveform
+        import array
+        import subprocess
+        pcm = array.array("h", [0, 1000, 2000, 4000, 8000, 12000, 16000, 22000] * 100)
+        raw = pcm.tobytes()
+        fake = subprocess.CompletedProcess([], 0, raw, b"")
+        with patch("media_analysis.shutil.which", return_value="ffmpeg"), patch("media_analysis.subprocess.run", return_value=fake):
+            samples = _extract_audio_waveform("sample.wav", 12.0)
+        self.assertEqual(len(samples), 48)
+        self.assertTrue(all(0 <= sample <= 1 for sample in samples))
+        self.assertGreater(max(samples), 0.99)
+
+    def test_probe_media_asset_keeps_waveform_optional_when_ffmpeg_is_missing(self):
+        from media_analysis import probe_media_asset
+        import media_analysis
+        import subprocess
+        payload = {"format": {"duration": "12.5"}, "streams": [{"codec_type": "audio", "codec_name": "aac"}]}
+        with tempfile.NamedTemporaryFile(suffix=".mp3") as media:
+            with (
+                patch.object(media_analysis, "_binary", return_value="ffprobe"),
+                patch.object(media_analysis, "_run", return_value=subprocess.CompletedProcess([], 0, json.dumps(payload), "")),
+                patch.object(media_analysis.shutil, "which", return_value=None),
+            ):
+                metadata = probe_media_asset(media.name)
+        self.assertEqual(metadata["waveform_samples"], [])
+        self.assertEqual(metadata["waveform_duration_seconds"], 0.0)
 
 if __name__ == "__main__":
     unittest.main()
