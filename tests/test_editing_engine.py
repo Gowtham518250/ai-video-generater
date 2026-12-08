@@ -49,8 +49,9 @@ class EditingEngineTests(unittest.TestCase):
 
     def test_detects_action_and_selects_tracking_camera(self):
         plan = build_editing_plan(
-            [scene("action", 3, title="The chase", action="Pappu runs and escapes through the street.")]
-        , style="dynamic_social")
+            [scene("action", 3, title="The chase", action="Pappu runs and escapes through the street.")],
+            style="dynamic_social",
+        )
         item = plan["scenes"][0]
         self.assertEqual(item["emotion"], "action")
         self.assertEqual(item["camera_motion"], "tracking")
@@ -69,6 +70,21 @@ class EditingEngineTests(unittest.TestCase):
         self.assertEqual(item["emotion"], "informative")
         self.assertEqual(item["camera_motion"], "static")
         self.assertIn("documentary framing", item["rationale"])
+
+    def test_reference_profile_guides_neutral_shots_without_overriding_action(self):
+        scenes = [
+            scene("facts", 5, title="A data report", action="Explain the data and describe the result."),
+            scene("chase", 3, title="The chase", action="Pappu runs and escapes through the street."),
+        ]
+        profile = {
+            "camera_bias": "static",
+            "shot_bias": "balanced",
+            "transition_bias": "cut",
+        }
+        plan = build_editing_plan(scenes, reference_profile=profile)
+        self.assertEqual(plan["scenes"][0]["camera_motion"], "static")
+        self.assertEqual(plan["scenes"][1]["camera_motion"], "tracking")
+        self.assertEqual(plan["scenes"][1]["transition_in"], "whip")
 
     def test_rejects_timeline_gap_or_overlap(self):
         plan = build_editing_plan([scene("one", 2), scene("two", 2)])
