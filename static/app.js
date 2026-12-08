@@ -526,7 +526,7 @@
       const details = node("div", "character-model-details");
       details.append(
         node("strong", "", name),
-        node("p", "field-hint", assigned[name] ? "Custom GLB model assigned to this character." : "Using the procedural Three.js character until a model is imported."),
+        node("p", "field-hint", assigned[name] ? "Custom GLB assigned. Compatible embedded motion clips are matched automatically." : "Using the procedural Three.js character until a model is imported."),
       );
       const label = node("label", "button button-secondary small-button", assigned[name] ? "Replace GLB model" : "Import GLB model");
       const input = node("input");
