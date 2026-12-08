@@ -179,6 +179,52 @@ class GenerationValidationTests(unittest.TestCase):
         self.assertEqual(result["selected_concept_id"], "concept_2")
         self.assertEqual(result["concepts"][1]["overall_score"], 8)
 
+    def test_accepts_explicit_motion_keyframe_timing_and_easing(self):
+        script = valid_script()
+        script["scenes"][0]["motion_cues"] = [{
+            "character": "Mira",
+            "action": "wave",
+            "dialogue_index": None,
+            "phase": "during",
+            "start_seconds": 1.5,
+            "duration_seconds": 2.5,
+            "easing": "ease_out",
+            "intensity": 1.4,
+        }]
+        clean = studio.validate_script(script, "en")
+        cue = clean["scenes"][0]["motion_cues"][0]
+        self.assertEqual(cue["start_seconds"], 1.5)
+        self.assertEqual(cue["duration_seconds"], 2.5)
+        self.assertEqual(cue["easing"], "ease_out")
+        self.assertEqual(cue["intensity"], 1.4)
+
+    def test_rejects_motion_keyframe_outside_scene_duration(self):
+        script = valid_script()
+        script["scenes"][0]["motion_cues"] = [{
+            "character": "Mira",
+            "action": "wave",
+            "dialogue_index": None,
+            "phase": "during",
+            "start_seconds": 10,
+            "duration_seconds": 3,
+        }]
+        with self.assertRaisesRegex(studio.StudioError, "fit inside"):
+            studio.validate_script(script, "en")
+
+    def test_rejects_invalid_motion_easing_and_intensity(self):
+        for key, value in (("easing", "bounce"), ("intensity", 2.5)):
+            with self.subTest(key=key):
+                script = valid_script()
+                script["scenes"][0]["motion_cues"] = [{
+                    "character": "Mira",
+                    "action": "wave",
+                    "dialogue_index": None,
+                    "phase": "during",
+                    key: value,
+                }]
+                with self.assertRaises(studio.StudioError):
+                    studio.validate_script(script, "en")
+
     def test_validates_structured_scene_editing_directives(self):
         script = valid_script()
         script["scenes"][0].update({
