@@ -1579,7 +1579,7 @@ def _render_props(project: dict) -> dict:
         raise StudioError("Background music volume must be between 0 and 1.")
     if background_music:
         if not isinstance(background_music, str) or not re.fullmatch(
-            r"studio-audio-assets/[a-f0-9]{32}/background\\.(?:mp3|wav)", background_music
+            r"studio-audio-assets/[a-f0-9]{32}/background_[a-f0-9]{32}\.(?:mp3|wav)", background_music
         ):
             raise StudioError("Project background music path is invalid.")
         music_path = (public_root / background_music).resolve()
