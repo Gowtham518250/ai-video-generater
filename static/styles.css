@@ -520,3 +520,23 @@ button.timeline-segment:hover { border-color: var(--accent); color: var(--text);
 @media (max-width: 600px) {
   .character-model-row { align-items: flex-start; flex-direction: column; }
 }
+
+
+/* Shared character asset library */
+.character-model-assignment {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1 1 300px;
+}
+.character-model-select {
+  flex: 1 1 190px;
+  min-width: 0;
+}
+.character-model-row { align-items: center; }
+@media (max-width: 700px) {
+  .character-model-assignment { width: 100%; }
+  .character-model-select { width: 100%; }
+}
