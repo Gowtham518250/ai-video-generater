@@ -74,11 +74,12 @@ The server intentionally binds to localhost only.
 5. Assign Sarvam speaker IDs and tune pace, pitch, loudness and expressiveness per character. Use **Preview** to listen before rendering.
 6. Optionally upload an MP3/WAV background music bed.
 7. Optionally attach a per-scene MP3/WAV sound effect or ambience clip, and set its start offset and volume.
-8. Optionally upload an edited MP4 reference. FFmpeg measures dimensions, duration, frame rate, shot changes, cut pace and audio silence. Groq vision inspects up to three sampled frames and infers a broad reusable editing profile.
-8. Review and reorder scenes in the frame-based scene timeline.
-9. Optionally import a separate MP4 clip into an individual scene.
-10. Save and approve the screenplay, then render it with Remotion.
-11. Review the automated output QA report and preview/download the MP4.
+8. For 3D projects, optionally import a self-contained GLB model per character. Embedded clips with matching names can drive scene movement.
+9. Optionally upload an edited MP4 reference. FFmpeg measures dimensions, duration, frame rate, shot changes, cut pace and audio silence. Groq vision inspects up to three sampled frames and infers a broad reusable editing profile.
+10. Review and reorder scenes in the frame-based scene timeline.
+11. Optionally import a separate MP4 clip into an individual scene.
+12. Save and approve the screenplay, then render it with Remotion.
+13. Review the automated output QA report and preview/download the MP4.
 
 ## Editing and timeline engine
 
@@ -92,7 +93,8 @@ The timeline UI currently supports scene reordering and shows scene-video, dialo
 
 - Stick-figure output is a procedural 2D animation. When Sarvam audio is present, its RMS amplitude envelope drives approximate mouth opening/closing; this is not phoneme/viseme lip-sync.
 - 3D output is currently procedural Three.js geometry with stylized character-specific details for names such as Pappu/Panda and Tiger/Seth. Dialogue audio envelopes also drive approximate 3D mouth motion.
-- The current 3D characters are not full Blender-rigged or glTF characters. Advanced skinning, facial rigs, viseme-based lip sync and cinematic character acting still require dedicated model assets and animation rigs.
+- Uploaded GLB files can include Blender-exported meshes, materials, skeletons and animation clips. Matching clip names (walk, run, dance, fight, talk, wave, jump, celebrate or idle) are played against scene motion cues; if no clip name matches, the first embedded clip is used. This is clip-name matching, not automatic motion retargeting or facial performance capture.
+- Imported rig clips do not yet map mouth visemes. The audio-envelope mouth motion remains approximate and is used by procedural characters.
 - Imported per-scene MP4s are used as muted visual layers; dialogue, narration, per-scene sound effects/ambience and background music are composed by Remotion.
 - No external generative video service is called automatically. A later provider adapter can be added without replacing the timeline compiler.
 - Reference analysis requires FFmpeg/FFprobe on PATH and accepts MP4 files up to 200 MB and 15 minutes.
