@@ -16,6 +16,7 @@ import secrets
 import shutil
 import sys
 import sqlite3
+import struct
 import subprocess
 import threading
 import time
@@ -572,7 +573,7 @@ def validate_script(script: object, language_code: str) -> dict:
         if not isinstance(character_name, str) or not character_name.strip() or len(character_name.strip()) > 80:
             raise StudioError("Character model names must be 1 to 80 characters.")
         if not isinstance(model_path, str) or not re.fullmatch(
-            r"studio-character-models/[a-f0-9]{32}/[a-f0-9]{32}\\.glb", model_path
+            r"studio-character-models/[a-f0-9]{32}/[a-f0-9]{32}\.glb", model_path
         ):
             raise StudioError(f"Character model path for {character_name} is invalid.")
         character_models[character_name.strip()] = model_path
@@ -2842,6 +2843,48 @@ class RequestHandler(BaseHTTPRequestHandler):
                 LOGGER.exception("Scene audio upload failed for project %s scene %s.", project_id, scene_index)
                 self._error(500, str(exc) if isinstance(exc, StudioError) else "Scene audio could not be saved.")
 
+def _validate_glb_file(path: Path, expected_size: int) -> dict:
+    """Validate GLB 2.0 structure and embedded JSON before making a model renderable."""
+    try:
+        actual_size = path.stat().st_size
+        if actual_size != expected_size or actual_size < 20:
+            raise StudioError("The GLB file size does not match its upload.")
+        with path.open("rb") as source:
+            header = source.read(20)
+            magic, version, declared_length, json_length, chunk_type = struct.unpack("<4sIIII", header)
+            if magic != b"glTF" or version != 2 or declared_length != actual_size:
+                raise StudioError("The uploaded file is not a valid glTF 2.0 binary model.")
+            if chunk_type != 0x4E4F534A or json_length < 2 or json_length > actual_size - 20:
+                raise StudioError("The GLB model has an invalid JSON chunk.")
+            json_bytes = source.read(json_length)
+        try:
+            document = json.loads(json_bytes.decode("utf-8").rstrip("\\x00 "))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise StudioError("The GLB model contains invalid JSON metadata.") from exc
+        asset = document.get("asset") if isinstance(document, dict) else None
+        version_text = asset.get("version") if isinstance(asset, dict) else None
+        if not isinstance(version_text, str) or not version_text.startswith("2."):
+            raise StudioError("Character models must use glTF 2.x.")
+        meshes = document.get("meshes")
+        if not isinstance(meshes, list) or not meshes:
+            raise StudioError("The GLB file does not contain any character meshes.")
+        for collection in ("buffers", "images"):
+            entries = document.get(collection, [])
+            if not isinstance(entries, list):
+                raise StudioError(f"The GLB {collection} metadata is invalid.")
+            for entry in entries:
+                uri = entry.get("uri") if isinstance(entry, dict) else None
+                if uri and not uri.startswith("data:"):
+                    raise StudioError("Use a self-contained GLB with textures and buffers embedded.")
+        animations = document.get("animations", [])
+        return {
+            "mesh_count": len(meshes),
+            "node_count": len(document.get("nodes", [])),
+            "animation_count": len(animations) if isinstance(animations, list) else 0,
+        }
+    except OSError as exc:
+        raise StudioError("The uploaded GLB model could not be read.") from exc
+
     def _upload_character_model(self, project_id: str, character_name: str) -> None:
         project = get_project(project_id)
         if not project:
@@ -2890,8 +2933,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                         header.extend(chunk[: 12 - len(header)])
                     output.write(chunk)
                     remaining -= len(chunk)
-            if len(header) < 20 or header[:4] != b"glTF" or header[4:8] != b"\x02\x00\x00\x00":
-                raise ValueError("The uploaded file is not a glTF 2.0 binary .glb model.")
+            _validate_glb_file(temporary, length)
             model_id = uuid.uuid4().hex
             filename = model_id + ".glb"
             destination = folder / filename
