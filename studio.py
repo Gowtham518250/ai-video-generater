@@ -2493,6 +2493,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                     "model": _groq_model(),
                     "groq_configured": bool(configuration.get("GROQ_API_KEY", "").strip()),
                     "sarvam_configured": bool(configuration.get("SARVAM_API_KEY", "").strip()),
+                    "ffmpeg_configured": bool(shutil.which("ffmpeg") and shutil.which("ffprobe")),
                     "renderer_configured": bool(
                         shutil.which("node")
                         and (RENDERER_DIR / "node_modules" / "@remotion" / "renderer").is_dir()
