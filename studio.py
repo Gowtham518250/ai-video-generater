@@ -30,6 +30,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from urllib.request import Request, urlopen
 
 from editing_engine import build_editing_plan, validate_editing_plan
+from media_analysis import MediaAnalysisError, analyze_reference_video, inspect_rendered_video
 
 
 APP_DIR = Path(__file__).resolve().parent
@@ -39,6 +40,7 @@ DATABASE_PATH = DATA_DIR / "studio.sqlite3"
 RENDERER_DIR = APP_DIR / "renderer"
 RENDER_OUTPUT_DIR = DATA_DIR / "renders"
 RENDER_WORK_DIR = DATA_DIR / "render_jobs"
+REFERENCE_DIR = DATA_DIR / "reference_videos"
 TTS_CACHE_DIR = DATA_DIR / "tts_cache"
 GROQ_API_ROOT = "https://api.groq.com/openai/v1"
 SARVAM_API_ROOT = "https://api.sarvam.ai"
@@ -306,6 +308,105 @@ def _post_groq(messages: list[dict], max_tokens: int = 8192) -> dict:
         if not isinstance(result, dict):
             raise StudioError("Groq response must be a JSON object.")
         return result
+
+
+def _post_groq_vision(report: dict, frames: list[dict]) -> dict:
+    """Infer broad editing patterns from video measurements and sampled frames."""
+    api_key = _groq_api_key()
+    model = _configuration().get("GROQ_VISION_MODEL", "qwen/qwen3.8-27b").strip()
+    content = [{
+        "type": "text",
+        "text": (
+            "Analyze this user-provided reference video's broad editing language. "
+            "Use metadata, cut pacing, audio observations and sampled frames. Do not claim "
+            "to recover exact source keyframes, plugins or original project files. Return JSON "
+            "with camera_bias (static|slow_push|dynamic|mixed), "
+            "shot_bias (wide|close_up|balanced), transition_bias (cut|fade|mixed), "
+            "pacing (fast|medium|slow), caption_style (minimal|kinetic|standard|none), "
+            "color_treatment (natural|cinematic|high_contrast|vibrant|warm|cool), "
+            "effect_density (low|medium|high), confidence (0..1), observations "
+            "(up to 6 short strings). Be conservative when evidence is limited.\n\n"
+            + json.dumps(report, ensure_ascii=False)
+        ),
+    }]
+    for frame in frames[:3]:
+        content.append({"type": "image_url", "image_url": {"url": frame["data_url"]}})
+    payload = json.dumps({
+        "model": model,
+        "temperature": 0.2,
+        "max_tokens": 1400,
+        "response_format": {"type": "json_object"},
+        "messages": [
+            {"role": "system", "content": "You are a careful video editing analyst. Separate observation from inference."},
+            {"role": "user", "content": content},
+        ],
+    }, ensure_ascii=False).encode("utf-8")
+    request = Request(
+        f"{GROQ_API_ROOT}/chat/completions",
+        data=payload,
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": "AI-Video-Creation-Studio/1.0",
+        },
+        method="POST",
+    )
+    try:
+        with urlopen(request, timeout=180) as response:
+            response_data = json.loads(response.read())
+    except HTTPError as exc:
+        try:
+            error_data = json.loads(exc.read())
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            error_data = {}
+        provider_error = error_data.get("error", {}) if isinstance(error_data, dict) else {}
+        detail = provider_error.get("message", "") if isinstance(provider_error, dict) else ""
+        message = f"Groq reference-frame analysis failed (HTTP {exc.code})."
+        if detail:
+            message += f" {str(detail)[:300]}"
+        raise StudioError(message) from exc
+    except (URLError, TimeoutError) as exc:
+        raise StudioError("Could not connect to Groq vision analysis. Check the network and retry.") from exc
+    except json.JSONDecodeError as exc:
+        raise StudioError("Groq vision analysis returned invalid JSON.") from exc
+
+    choices = response_data.get("choices") if isinstance(response_data, dict) else None
+    message = choices[0].get("message") if isinstance(choices, list) and choices else None
+    raw = message.get("content") if isinstance(message, dict) else None
+    if not isinstance(raw, str) or not raw.strip():
+        raise StudioError("Groq vision analysis returned an empty response.")
+    try:
+        profile = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise StudioError("Groq vision analysis did not return valid JSON.") from exc
+    if not isinstance(profile, dict):
+        raise StudioError("Groq vision analysis must return a JSON object.")
+    allowed = {
+        "camera_bias": {"static", "slow_push", "dynamic", "mixed"},
+        "shot_bias": {"wide", "close_up", "balanced"},
+        "transition_bias": {"cut", "fade", "mixed"},
+        "pacing": {"fast", "medium", "slow"},
+        "caption_style": {"minimal", "kinetic", "standard", "none"},
+        "color_treatment": {"natural", "cinematic", "high_contrast", "vibrant", "warm", "cool"},
+        "effect_density": {"low", "medium", "high"},
+    }
+    clean = {}
+    for key, values in allowed.items():
+        if profile.get(key) not in values:
+            raise StudioError(f"Groq vision analysis returned an unsupported {key}.")
+        clean[key] = profile[key]
+    confidence = profile.get("confidence", 0.5)
+    observations = profile.get("observations", [])
+    if isinstance(confidence, bool) or not isinstance(confidence, (int, float)) or not 0 <= confidence <= 1:
+        raise StudioError("Groq vision analysis returned an invalid confidence score.")
+    if not isinstance(observations, list) or len(observations) > 6 or not all(
+        isinstance(item, str) and len(item) <= 240 for item in observations
+    ):
+        raise StudioError("Groq vision analysis returned invalid observations.")
+    clean["confidence"] = round(float(confidence), 2)
+    clean["observations"] = observations
+    return clean
 
 
 def normalize_generation_payload(payload: object) -> dict:
