@@ -500,3 +500,23 @@ button.timeline-segment:hover { border-color: var(--accent); color: var(--text);
 @media (max-width: 760px) {
   .voice-setting-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+
+/* Reusable per-character GLB assets */
+.character-model-list { display: grid; gap: 9px; }
+.character-model-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: rgba(28,30,40,.42);
+}
+.character-model-details { display: grid; gap: 4px; min-width: 0; }
+.character-model-details strong { font-size: 11px; }
+.character-model-details p { margin: 0; line-height: 1.5; }
+@media (max-width: 600px) {
+  .character-model-row { align-items: flex-start; flex-direction: column; }
+}
