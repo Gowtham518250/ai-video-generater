@@ -44,6 +44,7 @@ DATABASE_PATH = DATA_DIR / "studio.sqlite3"
 RENDERER_DIR = APP_DIR / "renderer"
 RENDER_OUTPUT_DIR = DATA_DIR / "renders"
 RENDER_WORK_DIR = DATA_DIR / "render_jobs"
+CHARACTER_LIBRARY_FOLDER = "00000000000000000000000000000000"
 REFERENCE_DIR = DATA_DIR / "reference_videos"
 TTS_CACHE_DIR = DATA_DIR / "tts_cache"
 GROQ_API_ROOT = "https://api.groq.com/openai/v1"
@@ -1372,6 +1373,16 @@ def initialize_db() -> None:
                 updated_at TEXT NOT NULL,
                 FOREIGN KEY(project_id) REFERENCES projects(id)
             );
+            CREATE TABLE IF NOT EXISTS character_model_library (
+                id TEXT PRIMARY KEY,
+                display_name TEXT NOT NULL,
+                relative_path TEXT NOT NULL UNIQUE,
+                metadata_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS character_model_library_name_idx
+                ON character_model_library(display_name COLLATE NOCASE);
             """
         )
         render_columns = {
@@ -1469,6 +1480,24 @@ def _analyze_reference_job(project_id: str, relative_path: str, on_progress=None
         raise StudioError(str(exc)) from exc
 
 
+def _list_character_model_assets() -> list[dict]:
+    with _connect() as connection:
+        rows = connection.execute(
+            "SELECT id,display_name,relative_path,metadata_json,created_at,updated_at "
+            "FROM character_model_library ORDER BY updated_at DESC, display_name COLLATE NOCASE"
+        ).fetchall()
+    assets = []
+    for row in rows:
+        asset = dict(row)
+        raw_metadata = asset.pop("metadata_json", "{}")
+        try:
+            asset["metadata"] = json.loads(raw_metadata)
+        except json.JSONDecodeError:
+            asset["metadata"] = {}
+        assets.append(asset)
+    return assets
+
+
 def get_project(project_id: str) -> dict | None:
     with _connect() as connection:
         row = connection.execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
@@ -1476,7 +1505,48 @@ def get_project(project_id: str) -> dict | None:
         return None
     project = _project_from_row(row)
     project["reference_analysis"] = _get_reference_record(project_id)
+    project["character_library"] = _list_character_model_assets()
     return project
+
+
+
+def _assign_character_model_to_project(project_id: str, character_name: str, asset_id: str) -> dict:
+    project = get_project(project_id)
+    if not project:
+        raise ValueError("Project not found.")
+    if not isinstance(character_name, str) or not character_name.strip() or len(character_name) > 80:
+        raise ValueError("Character name is invalid.")
+    if not isinstance(asset_id, str) or not re.fullmatch(r"[a-f0-9]{32}", asset_id):
+        raise ValueError("Character model library item is invalid.")
+    matching_name = next(
+        (
+            name
+            for scene in project["script"]["scenes"]
+            for name in scene.get("characters", [])
+            if name.casefold() == character_name.casefold()
+        ),
+        None,
+    )
+    if not matching_name:
+        raise ValueError("Add this character to a scene before assigning a 3D model.")
+    with _connect() as connection:
+        row = connection.execute(
+            "SELECT id,relative_path FROM character_model_library WHERE id=?",
+            (asset_id,),
+        ).fetchone()
+    if not row:
+        raise ValueError("That model is no longer in the shared character library.")
+    public_root = (RENDERER_DIR / "public").resolve()
+    model_path = (public_root / row["relative_path"]).resolve()
+    if not model_path.is_relative_to(public_root) or not model_path.is_file():
+        raise StudioError("The shared character model file is missing. Import it again.")
+    models = project["script"].get("character_models", {})
+    if not isinstance(models, dict):
+        models = {}
+    models[matching_name] = row["relative_path"]
+    project["script"]["character_models"] = models
+    _update_project_script(project_id, project["script"])
+    return get_project(project_id)
 
 
 def _save_project(payload: dict, result: dict, project_id: str | None = None) -> str:
