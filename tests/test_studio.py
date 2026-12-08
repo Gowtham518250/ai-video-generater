@@ -686,6 +686,33 @@ class ProjectPersistenceTests(unittest.TestCase):
             ).fetchone()
         self.assertIsNotNone(row)
 
+    def test_render_props_validates_and_returns_scene_audio_assets(self):
+        project_id = self.create_project()
+        project = studio.get_project(project_id)
+        scene = project["script"]["scenes"][0]
+        relative = "studio-scene-audio/" + "a" * 32 + "/scene_1_" + "b" * 32 + ".wav"
+        scene["source_audio"] = relative
+        scene["source_audio_volume"] = 0.55
+        scene["source_audio_offset_seconds"] = 0.5
+        studio._update_project_script(project_id, project["script"])
+        project = studio.get_project(project_id)
+
+        renderer_dir = Path(self.temporary.name) / "renderer"
+        audio_path = renderer_dir / "public" / relative
+        audio_path.parent.mkdir(parents=True)
+        audio_path.write_bytes(b"RIFF" + b"\x00" * 4 + b"WAVE")
+        with patch.object(studio, "RENDERER_DIR", renderer_dir):
+            props = studio._render_props(project)
+        self.assertEqual(props["scenes"][0]["source_audio"], relative)
+        self.assertEqual(props["scenes"][0]["source_audio_volume"], 0.55)
+        self.assertEqual(props["scenes"][0]["source_audio_offset_seconds"], 0.5)
+
+    def test_scene_audio_asset_path_rejects_untrusted_paths(self):
+        script = valid_script()
+        script["scenes"][0]["source_audio"] = "../../secrets.wav"
+        with self.assertRaisesRegex(studio.StudioError, "audio asset path"):
+            studio.validate_script(script, "en")
+
     def test_render_requires_approved_script(self):
         project_id = self.create_project()
         renderer_dir = Path(self.temporary.name) / "renderer"
