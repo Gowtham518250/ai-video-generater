@@ -87,7 +87,7 @@ The deterministic editing planner considers screenplay actions, dialogue emotion
 
 The reference analyzer does **not** recover an original editor's exact keyframes, layers, plugins, font files or project timeline. It estimates broad patterns from media statistics and a small number of sampled images. Use the profile as style guidance, not an exact reconstruction.
 
-The timeline UI supports scene reordering and displays scene-video, dialogue/caption, character-motion, per-scene SFX/ambience and background-music lanes. Each scene also supports motion keyframes in a line-based editor: `Character | action | dialogue index | phase | start seconds | duration seconds | easing | intensity`. Leave both start and duration blank to keep dialogue-linked timing; use explicit times for scene-relative actions. Supported easing is linear, ease-in, ease-out and ease-in-out, with intensity from 0.2 to 2.0. This is procedural character-motion control, not a full pose editor or a non-linear editor with drag trimming and waveform editing.
+The timeline UI supports drag-and-drop and button-based scene reordering, and displays scene-video, dialogue/caption, character-motion, per-scene SFX/ambience and background-music lanes. Each scene also supports motion keyframes in a line-based editor: `Character | action | dialogue index | phase | start seconds | duration seconds | easing | intensity`. Leave both start and duration blank to keep dialogue-linked timing; use explicit times for scene-relative actions. Supported easing is linear, ease-in, ease-out and ease-in-out, with intensity from 0.2 to 2.0. This is procedural character-motion control, not a full pose editor or a non-linear editor with drag trimming and waveform editing.
 
 ## Animation and video limitations
 
