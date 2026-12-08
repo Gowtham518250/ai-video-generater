@@ -564,6 +564,19 @@ def validate_script(script: object, language_code: str) -> dict:
     if isinstance(background_music_volume, bool) or not isinstance(background_music_volume, (int, float)) or not math.isfinite(background_music_volume) or not 0 <= background_music_volume <= 1:
         raise StudioError("Background music volume must be between 0 and 1.")
 
+    raw_character_models = script.get("character_models", {})
+    if not isinstance(raw_character_models, dict) or len(raw_character_models) > 30:
+        raise StudioError("Character model assignments must be an object with at most 30 characters.")
+    character_models = {}
+    for character_name, model_path in raw_character_models.items():
+        if not isinstance(character_name, str) or not character_name.strip() or len(character_name.strip()) > 80:
+            raise StudioError("Character model names must be 1 to 80 characters.")
+        if not isinstance(model_path, str) or not re.fullmatch(
+            r"studio-character-models/[a-f0-9]{32}/[a-f0-9]{32}\\.glb", model_path
+        ):
+            raise StudioError(f"Character model path for {character_name} is invalid.")
+        character_models[character_name.strip()] = model_path
+
     voice_profiles = {}
     for character_name, speaker_id in raw_voice_profiles.items():
         if not isinstance(character_name, str) or not character_name.strip() or len(character_name.strip()) > 80:
@@ -788,6 +801,7 @@ def validate_script(script: object, language_code: str) -> dict:
         "scenes": clean_scenes,
         "voice_profiles": voice_profiles,
         "voice_settings": voice_settings,
+        "character_models": character_models,
         "background_music_volume": round(float(background_music_volume), 3),
         **({"background_music": background_music} if background_music else {}),
     }
@@ -1689,6 +1703,14 @@ def _render_props(project: dict) -> dict:
         music_path = (public_root / background_music).resolve()
         if not music_path.is_relative_to(public_root) or not music_path.is_file():
             raise StudioError("Project background music file is missing. Upload it again.")
+    raw_character_models = script.get("character_models", {})
+    character_models = {}
+    if isinstance(raw_character_models, dict):
+        for character_name, model_path in raw_character_models.items():
+            model_file = (public_root / model_path).resolve()
+            if not model_file.is_relative_to(public_root) or not model_file.is_file():
+                raise StudioError(f"3D character model for {character_name} is missing. Re-upload it.")
+            character_models[character_name] = model_path
     return {
         "title": _required_text(script.get("title"), "script title", 180),
         "language_name": project.get("language_name") or "English",
@@ -1697,6 +1719,7 @@ def _render_props(project: dict) -> dict:
         "editing_plan": plan,
         "background_music": background_music,
         "background_music_volume": float(background_music_volume),
+        "character_models": character_models,
     }
 
 
@@ -2325,7 +2348,7 @@ def _save_edited_script(project_id: str, payload: object) -> dict:
     if not isinstance(payload, dict):
         raise ValueError("Script update must be a JSON object.")
     script = validate_script(payload.get("script"), project["language_code"])
-    for key in ("reference_profile", "background_music", "voice_settings"):
+    for key in ("reference_profile", "background_music", "voice_settings", "character_models"):
         if key not in script and key in project["script"]:
             script[key] = project["script"][key]
     if "background_music_volume" not in (payload.get("script") or {}):
@@ -2819,12 +2842,95 @@ class RequestHandler(BaseHTTPRequestHandler):
                 LOGGER.exception("Scene audio upload failed for project %s scene %s.", project_id, scene_index)
                 self._error(500, str(exc) if isinstance(exc, StudioError) else "Scene audio could not be saved.")
 
+    def _upload_character_model(self, project_id: str, character_name: str) -> None:
+        project = get_project(project_id)
+        if not project:
+            self._error(404, "Project not found.")
+            return
+        if not isinstance(character_name, str) or not character_name.strip() or len(character_name) > 80:
+            self._error(400, "Character name is invalid.")
+            return
+        known_characters = {
+            str(name).casefold()
+            for scene in project.get("script", {}).get("scenes", [])
+            for name in scene.get("characters", [])
+        }
+        if character_name.casefold() not in known_characters:
+            self._error(400, "Add this character to a scene before importing its 3D model.")
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            self._error(400, "Invalid GLB upload size.")
+            return
+        if length < 20 or length > 150 * 1024 * 1024:
+            self._error(413, "3D character models must be between 20 bytes and 150 MB.")
+            return
+        content_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+        if content_type not in {"model/gltf-binary", "application/octet-stream"}:
+            self._error(415, "Upload a binary glTF .glb character model.")
+            return
+        relative_folder = "studio-character-models/" + project_id
+        public_root = (RENDERER_DIR / "public").resolve()
+        folder = (public_root / relative_folder).resolve()
+        if not folder.is_relative_to(public_root):
+            self._error(400, "Invalid 3D model destination.")
+            return
+        folder.mkdir(parents=True, exist_ok=True)
+        temporary = folder / (uuid.uuid4().hex + ".upload")
+        remaining = length
+        header = bytearray()
+        try:
+            with temporary.open("wb") as output:
+                while remaining:
+                    chunk = self.rfile.read(min(1024 * 1024, remaining))
+                    if not chunk:
+                        raise ValueError("3D model upload ended before all bytes were received.")
+                    if len(header) < 12:
+                        header.extend(chunk[: 12 - len(header)])
+                    output.write(chunk)
+                    remaining -= len(chunk)
+            if len(header) < 20 or header[:4] != b"glTF" or header[4:8] != b"\x02\x00\x00\x00":
+                raise ValueError("The uploaded file is not a glTF 2.0 binary .glb model.")
+            model_id = uuid.uuid4().hex
+            filename = model_id + ".glb"
+            destination = folder / filename
+            temporary.replace(destination)
+            matching_name = next(
+                name
+                for scene in project["script"]["scenes"]
+                for name in scene.get("characters", [])
+                if name.casefold() == character_name.casefold()
+            )
+            models = project["script"].get("character_models", {})
+            if not isinstance(models, dict):
+                models = {}
+            models[matching_name] = relative_folder + "/" + filename
+            project["script"]["character_models"] = models
+            _update_project_script(project_id, project["script"])
+            self._json(200, get_project(project_id))
+        except (OSError, ValueError, sqlite3.Error, StudioError, StopIteration) as exc:
+            temporary.unlink(missing_ok=True)
+            if isinstance(exc, ValueError):
+                self._error(400, str(exc))
+            else:
+                LOGGER.exception("3D model upload failed for project %s character %s.", project_id, character_name)
+                self._error(500, str(exc) if isinstance(exc, StudioError) else "3D model could not be saved.")
+
     def do_POST(self) -> None:
         if not self._authorized():
             return
         path = urlsplit(self.path).path
         try:
             reference_segments = [unquote(part) for part in path.strip("/").split("/")]
+            if (
+                len(reference_segments) == 6
+                and reference_segments[:2] == ["api", "projects"]
+                and reference_segments[3] == "characters"
+                and reference_segments[5] == "model"
+            ):
+                self._upload_character_model(reference_segments[2], reference_segments[4])
+                return
             if (
                 len(reference_segments) == 4
                 and reference_segments[:2] == ["api", "projects"]
