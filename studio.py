@@ -2844,7 +2844,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                 self._error(500, str(exc) if isinstance(exc, StudioError) else "Scene audio could not be saved.")
 
 def _validate_glb_file(path: Path, expected_size: int) -> dict:
-    """Validate GLB 2.0 structure and embedded JSON before making a model renderable."""
+    """Validate GLB 2.0 container chunks and self-contained mesh data."""
     try:
         actual_size = path.stat().st_size
         if actual_size != expected_size or actual_size < 20:
@@ -2854,9 +2854,25 @@ def _validate_glb_file(path: Path, expected_size: int) -> dict:
             magic, version, declared_length, json_length, chunk_type = struct.unpack("<4sIIII", header)
             if magic != b"glTF" or version != 2 or declared_length != actual_size:
                 raise StudioError("The uploaded file is not a valid glTF 2.0 binary model.")
-            if chunk_type != 0x4E4F534A or json_length < 2 or json_length > actual_size - 20:
+            if chunk_type != 0x4E4F534A or json_length < 2 or json_length % 4 or json_length > actual_size - 20:
                 raise StudioError("The GLB model has an invalid JSON chunk.")
             json_bytes = source.read(json_length)
+            offset = 20 + json_length
+            binary_chunk_lengths = []
+            while offset < actual_size:
+                if actual_size - offset < 8:
+                    raise StudioError("The GLB model contains a truncated chunk header.")
+                source.seek(offset)
+                raw_chunk = source.read(8)
+                chunk_length, next_chunk_type = struct.unpack("<II", raw_chunk)
+                offset += 8
+                if chunk_length % 4 or chunk_length > actual_size - offset:
+                    raise StudioError("The GLB model contains an invalid chunk length.")
+                if next_chunk_type == 0x004E4942:
+                    binary_chunk_lengths.append(chunk_length)
+                offset += chunk_length
+            if offset != actual_size or len(binary_chunk_lengths) > 1:
+                raise StudioError("The GLB model has an invalid chunk layout.")
         try:
             document = json.loads(json_bytes.decode("utf-8").rstrip("\\x00 "))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -2868,22 +2884,51 @@ def _validate_glb_file(path: Path, expected_size: int) -> dict:
         meshes = document.get("meshes")
         if not isinstance(meshes, list) or not meshes:
             raise StudioError("The GLB file does not contain any character meshes.")
-        for collection in ("buffers", "images"):
-            entries = document.get(collection, [])
-            if not isinstance(entries, list):
-                raise StudioError(f"The GLB {collection} metadata is invalid.")
-            for entry in entries:
-                uri = entry.get("uri") if isinstance(entry, dict) else None
-                if uri and not uri.startswith("data:"):
-                    raise StudioError("Use a self-contained GLB with textures and buffers embedded.")
+        for mesh in meshes:
+            primitives = mesh.get("primitives") if isinstance(mesh, dict) else None
+            if not isinstance(primitives, list) or not primitives:
+                raise StudioError("The GLB model contains a mesh without renderable primitives.")
+        buffers = document.get("buffers", [])
+        if not isinstance(buffers, list):
+            raise StudioError("The GLB buffers metadata is invalid.")
+        embedded_buffers = []
+        for buffer in buffers:
+            if not isinstance(buffer, dict):
+                raise StudioError("The GLB buffer metadata is invalid.")
+            uri = buffer.get("uri")
+            if uri and not uri.startswith("data:"):
+                raise StudioError("Use a self-contained GLB with textures and buffers embedded.")
+            if not uri:
+                embedded_buffers.append(buffer)
+        if len(embedded_buffers) > 1:
+            raise StudioError("The GLB model must use one embedded binary buffer.")
+        if embedded_buffers:
+            if not binary_chunk_lengths:
+                raise StudioError("The GLB model references a missing binary data chunk.")
+            byte_length = embedded_buffers[0].get("byteLength")
+            if isinstance(byte_length, bool) or not isinstance(byte_length, int):
+                raise StudioError("The GLB binary buffer length is invalid.")
+            if byte_length <= 0 or byte_length > binary_chunk_lengths[0]:
+                raise StudioError("The GLB binary buffer is incomplete.")
+        images = document.get("images", [])
+        if not isinstance(images, list):
+            raise StudioError("The GLB images metadata is invalid.")
+        for image in images:
+            if not isinstance(image, dict):
+                raise StudioError("The GLB image metadata is invalid.")
+            uri = image.get("uri")
+            if uri and not uri.startswith("data:"):
+                raise StudioError("Use a self-contained GLB with textures and buffers embedded.")
+        nodes = document.get("nodes", [])
         animations = document.get("animations", [])
         return {
             "mesh_count": len(meshes),
-            "node_count": len(document.get("nodes", [])),
+            "node_count": len(nodes) if isinstance(nodes, list) else 0,
             "animation_count": len(animations) if isinstance(animations, list) else 0,
         }
     except OSError as exc:
         raise StudioError("The uploaded GLB model could not be read.") from exc
+
 
     def _upload_character_model(self, project_id: str, character_name: str) -> None:
         project = get_project(project_id)
