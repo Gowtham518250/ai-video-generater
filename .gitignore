@@ -1,0 +1,12 @@
+.env
+data/
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+renderer/node_modules/
+renderer/.remotion/
+renderer/public/studio-audio/
+.pytest_cache/
+.remotion/
+node_modules/

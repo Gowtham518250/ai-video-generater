@@ -1,0 +1,717 @@
+(() => {
+  "use strict";
+
+  const token = document.querySelector('meta[name="app-token"]').content;
+  const state = {
+    project: null,
+    inputMode: "topic",
+    activeJobId: null,
+    activeRenderPolls: new Set(),
+    sarvamConfigured: null,
+    toastTimer: null,
+  };
+  const views = ["dashboard", "create", "library", "videos", "settings"];
+  const $ = (selector, root = document) => root.querySelector(selector);
+  const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
+
+  async function api(path, options = {}) {
+    const headers = { ...(options.headers || {}) };
+    if (options.body !== undefined) headers["Content-Type"] = "application/json";
+    headers["X-Local-App-Token"] = token;
+    const response = await fetch(path, { ...options, headers });
+    let result;
+    try {
+      result = await response.json();
+    } catch {
+      throw new Error("The local server returned an invalid response.");
+    }
+    if (!response.ok) throw new Error(result.error || `Request failed (${response.status}).`);
+    return result;
+  }
+
+  function node(tag, className, text) {
+    const element = document.createElement(tag);
+    if (className) element.className = className;
+    if (text !== undefined) element.textContent = text;
+    return element;
+  }
+
+  function setView(view) {
+    if (!views.includes(view)) return;
+    for (const name of views) $(`#${name}-view`).hidden = name !== view;
+    $$("[data-view]").forEach((button) => {
+      button.classList.toggle("active", button.dataset.view === view);
+    });
+    if (view === "dashboard") refreshDashboard();
+    if (view === "library") refreshLibrary();
+    if (view === "videos") refreshVideoLibrary();
+  }
+
+  function showToast(message, type = "success") {
+    const toast = $("#toast");
+    toast.textContent = message;
+    toast.className = `toast ${type === "error" ? "toast-error" : ""}`;
+    toast.hidden = false;
+    clearTimeout(state.toastTimer);
+    state.toastTimer = setTimeout(() => { toast.hidden = true; }, 3200);
+  }
+
+  function showEditorMessage(message, type = "success") {
+    const box = $("#editor-message");
+    box.textContent = message;
+    box.className = `notice ${type === "error" ? "notice-error" : "notice-success"}`;
+    box.hidden = false;
+  }
+
+  function formatDuration(seconds) {
+    const value = Math.max(0, Math.round(Number(seconds) || 0));
+    if (value < 60) return `${value} sec`;
+    const minutes = Math.floor(value / 60);
+    const remainder = value % 60;
+    return remainder ? `${minutes} min ${remainder} sec` : `${minutes} min`;
+  }
+
+  function projectRow(project) {
+    const row = node("article", "project-row");
+    const details = node("div", "project-row-main");
+    details.append(
+      node("strong", "project-row-title", project.title),
+      node("span", "project-row-meta", `${project.category.replaceAll("_", " ")} · ${project.language_name} · ${formatDuration(project.duration_seconds)}`),
+    );
+    const stateTag = node("span", `state-tag state-${project.status}`, project.status.replaceAll("_", " "));
+    const open = node("button", "button button-secondary small-button", "Open");
+    open.type = "button";
+    open.dataset.projectId = project.id;
+    row.append(details, stateTag, open);
+    return row;
+  }
+
+  async function refreshDashboard() {
+    try {
+      const data = await api("/api/dashboard");
+      $("#stat-projects").textContent = data.project_count;
+      $("#stat-approved").textContent = data.approved_scripts;
+      $("#stat-jobs").textContent = data.active_jobs;
+      $("#stat-videos").textContent = data.rendered_videos;
+      const recent = $("#recent-projects");
+      recent.replaceChildren();
+      if (!data.recent_projects.length) {
+        recent.append(node("p", "empty-copy", "No projects yet. Create your first story to get started."));
+      } else {
+        data.recent_projects.forEach((project) => recent.append(projectRow(project)));
+      }
+    } catch (error) {
+      showToast(error.message, "error");
+    }
+  }
+
+  async function refreshLibrary() {
+    try {
+      const data = await api("/api/projects");
+      const list = $("#library-projects");
+      list.replaceChildren();
+      if (!data.projects.length) {
+        list.append(node("p", "empty-copy", "Your saved scripts will appear here."));
+      } else {
+        data.projects.forEach((project) => list.append(projectRow(project)));
+      }
+    } catch (error) {
+      showToast(error.message, "error");
+    }
+  }
+
+  async function loadSettings() {
+    try {
+      const data = await api("/api/health");
+      state.sarvamConfigured = data.sarvam_configured;
+      $("#model-name").textContent = data.model;
+      $("#groq-status").textContent = data.groq_configured
+        ? "API key found on this computer."
+        : "API key not configured. Add GROQ_API_KEY to a local .env file.";
+      $("#groq-indicator").textContent = data.groq_configured ? "Connected" : "Setup needed";
+      $("#groq-indicator").className = `status-chip ${data.groq_configured ? "status-ready" : "status-warning"}`;
+      $("#sarvam-status").textContent = data.sarvam_configured
+        ? "Speech generation is configured on this computer."
+        : "Add SARVAM_API_KEY to a local .env file to render dialogue.";
+      $("#sarvam-indicator").textContent = data.sarvam_configured ? "Ready" : "Setup needed";
+      $("#sarvam-indicator").className = `status-chip ${data.sarvam_configured ? "status-ready" : "status-warning"}`;
+      $("#renderer-status").textContent = data.renderer_configured
+        ? "Remotion and Node.js are ready for local video rendering."
+        : "Install Node.js and the renderer dependencies to enable video rendering.";
+      $("#renderer-indicator").textContent = data.renderer_configured ? "Ready" : "Setup needed";
+      $("#renderer-indicator").className = `status-chip ${data.renderer_configured ? "status-ready" : "status-warning"}`;
+      updateRenderHint();
+    } catch (error) {
+      $("#groq-status").textContent = error.message;
+      $("#groq-indicator").textContent = "Unavailable";
+      $("#groq-indicator").className = "status-chip status-warning";
+      state.sarvamConfigured = false;
+      $("#sarvam-status").textContent = error.message;
+      $("#sarvam-indicator").textContent = "Unavailable";
+      $("#sarvam-indicator").className = "status-chip status-warning";
+      $("#renderer-status").textContent = error.message;
+      $("#renderer-indicator").textContent = "Unavailable";
+      $("#renderer-indicator").className = "status-chip status-warning";
+      updateRenderHint();
+    }
+  }
+
+  function renderConcepts(project) {
+    const list = $("#concept-list");
+    list.replaceChildren();
+    for (const concept of project.concepts) {
+      const selected = concept.id === project.selected_concept_id;
+      const card = node("article", `concept-card${selected ? " concept-selected" : ""}`);
+      const top = node("div", "concept-top");
+      const titleWrap = node("div");
+      titleWrap.append(node("p", "concept-kicker", selected ? "AI SELECTED" : "STORY CONCEPT"), node("h4", "", concept.title));
+      const score = node("span", "score-bubble", `${concept.overall_score}/10`);
+      top.append(titleWrap, score);
+      card.append(top, node("p", "concept-hook", concept.hook), node("p", "concept-summary", concept.summary));
+
+      const facts = node("div", "concept-facts");
+      facts.append(
+        node("p", "", `Conflict: ${concept.conflict}`),
+        node("p", "", `Twist: ${concept.twist}`),
+        node("p", "", `Ending: ${concept.ending}`),
+        node("p", "", `Characters: ${concept.characters.join(", ") || "Not specified"}`),
+      );
+      card.append(facts);
+      const scores = node("div", "score-list");
+      for (const [label, value] of Object.entries(concept.scores)) {
+        const chip = node("span", "score-chip", `${label.replaceAll("_", " ")} ${value}`);
+        scores.append(chip);
+      }
+      card.append(scores, node("p", "score-reason", concept.score_reason));
+      if (!selected) {
+        const choose = node("button", "button button-secondary choose-concept", "Write script for this concept");
+        choose.type = "button";
+        choose.dataset.conceptId = concept.id;
+        card.append(choose);
+      } else {
+        card.append(node("span", "selected-label", "Current screenplay"));
+      }
+      list.append(card);
+    }
+  }
+
+  function field(labelText, value, options = {}) {
+    const wrap = node("label", "scene-field");
+    wrap.append(node("span", "field-label", labelText));
+    const input = node(options.multiline ? "textarea" : "input", options.multiline ? "textarea" : "text-input");
+    input.value = value ?? "";
+    if (!options.multiline) input.type = options.type || "text";
+    if (options.maxLength) input.maxLength = options.maxLength;
+    if (options.min !== undefined) input.min = String(options.min);
+    if (options.step) input.step = String(options.step);
+    input.dataset.field = options.key;
+    wrap.append(input);
+    return wrap;
+  }
+
+  function renderScene(scene, index) {
+    const card = node("article", "scene-card");
+    card.dataset.sceneIndex = String(index);
+    const heading = node("div", "scene-heading");
+    const headline = node("div");
+    headline.append(node("span", "scene-number", `SCENE ${String(index + 1).padStart(2, "0")}`), node("h4", "", scene.title));
+    heading.append(headline, node("span", "count-pill", formatDuration(scene.duration_seconds)));
+    card.append(heading);
+
+    const sceneGrid = node("div", "scene-field-grid");
+    sceneGrid.append(
+      field("Scene title", scene.title, { key: "title", maxLength: 180 }),
+      field("Location", scene.location, { key: "location", maxLength: 240 }),
+      field("Characters (comma-separated)", scene.characters.join(", "), { key: "characters", maxLength: 1000 }),
+      field("Duration (seconds)", scene.duration_seconds, { key: "duration_seconds", type: "number", min: 0.1, step: 0.1 }),
+      field("Description", scene.description, { key: "description", multiline: true }),
+      field("Character action", scene.action, { key: "action", multiline: true }),
+      field("Dialogue — one line per speaker (Name: words)", scene.dialogue.map((line) => `${line.speaker}: ${line.text}`).join("\n"), { key: "dialogue", multiline: true }),
+      field("Visual direction", scene.visual_instructions, { key: "visual_instructions", multiline: true }),
+      field("Camera direction", scene.camera, { key: "camera", multiline: true }),
+      field("Sound effects (one per line)", scene.sound_effects.join("\n"), { key: "sound_effects", multiline: true }),
+      field("Music cue", scene.music_cue, { key: "music_cue", maxLength: 400 }),
+    );
+    card.append(sceneGrid);
+    const environmentSummary = (scene.environment_elements || [])
+      .map((element) => `${element.label} · ${element.action}`)
+      .join("  |  ");
+    card.append(node(
+      "p",
+      "field-hint",
+      environmentSummary
+        ? `Generated scene environment: ${environmentSummary}`
+        : "Scene background details are built from the location and visual direction.",
+    ));
+    const regenerate = node("div", "regenerate-row");
+    const instruction = node("input", "text-input");
+    instruction.type = "text";
+    instruction.maxLength = 500;
+    instruction.placeholder = "Optional: make this funnier, add suspense, simplify the action…";
+    instruction.dataset.field = "regenerate_instruction";
+    const button = node("button", "button button-secondary", "Regenerate scene");
+    button.type = "button";
+    button.dataset.regenerateScene = String(index);
+    regenerate.append(instruction, button);
+    card.append(regenerate);
+    return card;
+  }
+
+  function updateRenderHint() {
+    if (!state.project) return;
+    const hasDialogue = state.project.script.scenes.some((scene) => scene.dialogue.length > 0);
+    $("#render-approval-hint").textContent = state.project.status !== "approved"
+      ? "Save any edits and approve the script before rendering."
+      : hasDialogue && state.sarvamConfigured === false
+        ? "Add SARVAM_API_KEY to the local .env file to generate dialogue audio."
+        : "The currently approved version will be rendered.";
+  }
+
+  function renderProject(project) {
+    state.project = project;
+    $("#project-editor").hidden = false;
+    $("#editor-title").textContent = project.title;
+    $("#script-title").value = project.script.title;
+    $("#editor-meta").textContent =
+      `${project.language_name} · ${project.animation_style === "3d" ? "3D animation" : "2D stick-figure"} · ${formatDuration(project.duration_seconds)} · ${project.category.replaceAll("_", " ")}`;
+    $("#selection-reason").textContent = project.selection_reason;
+    $("#scene-count").textContent = `${project.script.scenes.length} scenes · ${formatDuration(project.script.estimated_duration_seconds)} estimated`;
+    $("#approve-script").textContent = project.status === "approved" ? "Approved ✓" : "Approve script";
+    $("#approve-script").classList.toggle("button-approved", project.status === "approved");
+    $("#render-video").disabled = project.status !== "approved";
+    updateRenderHint();
+    renderConcepts(project);
+    const scenes = $("#scene-list");
+    scenes.replaceChildren(...project.script.scenes.map(renderScene));
+    refreshProjectRenders(project.id);
+  }
+
+  function renderVideoCard(render) {
+    const card = node("article", "video-card");
+    card.dataset.renderId = render.id;
+    const heading = node("div", "video-card-heading");
+    const title = node("div", "video-card-title");
+    title.append(
+      node("strong", "", render.project_title || "Untitled project"),
+      node("span", "", new Date(render.created_at).toLocaleString()),
+    );
+    const status = node("span", `render-status-chip render-${render.status}`, render.status.replaceAll("_", " "));
+    heading.append(title, status);
+    card.append(heading);
+    const description = node("p", "video-card-message", render.message);
+    card.append(description);
+    if (render.status === "succeeded" && render.video_url) {
+      const video = node("video", "video-preview");
+      video.controls = true;
+      video.playsInline = true;
+      video.preload = "metadata";
+      video.src = `${render.video_url}?token=${encodeURIComponent(token)}`;
+      const actions = node("div", "video-actions");
+      const download = node("a", "button button-secondary small-button", "Download MP4");
+      download.href = video.src;
+      download.download = `${(render.project_title || "story").replace(/[\\/:*?"<>|]+/g, "_")}.mp4`;
+      actions.append(download);
+      card.append(video, actions);
+    } else if (render.status === "failed" && render.error) {
+      card.append(node("p", "video-error", render.error));
+    }
+    return card;
+  }
+
+  function upsertVideoCard(container, render) {
+    if (!container) return;
+    const existing = $(`[data-render-id="${render.id}"]`, container);
+    const card = renderVideoCard(render);
+    if (existing) existing.replaceWith(card);
+    else container.prepend(card);
+  }
+
+  async function refreshProjectRenders(projectId) {
+    const list = $("#project-renders");
+    list.replaceChildren();
+    try {
+      const data = await api(`/api/projects/${encodeURIComponent(projectId)}/renders`);
+      if (state.project?.id !== projectId) return;
+      if (!data.renders.length) {
+        list.append(node("p", "empty-copy", "No video renders yet."));
+      } else {
+        data.renders.forEach((render) => {
+          list.append(renderVideoCard(render));
+          if (render.status === "queued" || render.status === "running") watchRender(render.id, projectId);
+        });
+      }
+    } catch (error) {
+      list.append(node("p", "video-error", error.message));
+    }
+  }
+
+  async function refreshVideoLibrary() {
+    const list = $("#video-library");
+    try {
+      const data = await api("/api/renders");
+      list.replaceChildren();
+      if (!data.renders.length) {
+        list.append(node("p", "empty-copy", "Your rendered MP4s will appear here after you render an approved script."));
+      } else {
+        data.renders.forEach((render) => {
+          list.append(renderVideoCard(render));
+          if (render.status === "queued" || render.status === "running") watchRender(render.id, render.project_id);
+        });
+      }
+    } catch (error) {
+      list.replaceChildren(node("p", "video-error", error.message));
+    }
+  }
+
+  async function watchRender(renderId, projectId) {
+    if (state.activeRenderPolls.has(renderId)) return;
+    state.activeRenderPolls.add(renderId);
+    try {
+      while (true) {
+        await new Promise((resolve) => setTimeout(resolve, 1800));
+        const render = await api(`/api/renders/${encodeURIComponent(renderId)}`);
+        const projectList = $("#project-renders");
+        if (state.project?.id === projectId) upsertVideoCard(projectList, render);
+        if (!$("#videos-view").hidden) upsertVideoCard($("#video-library"), render);
+        if (render.status !== "queued" && render.status !== "running") {
+          showToast(render.status === "succeeded" ? "Video render complete." : render.error || "Video render failed.", render.status === "succeeded" ? "success" : "error");
+          refreshDashboard();
+          break;
+        }
+      }
+    } catch (error) {
+      showToast(error.message, "error");
+    } finally {
+      state.activeRenderPolls.delete(renderId);
+    }
+  }
+
+  async function startRender() {
+    if (!state.project) throw new Error("Open a project before rendering.");
+    if (state.project.status !== "approved") throw new Error("Approve the current script before rendering.");
+    const button = $("#render-video");
+    button.disabled = true;
+    try {
+      const result = await api(`/api/projects/${encodeURIComponent(state.project.id)}/renders`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      showEditorMessage("Render queued. You can keep editing other projects while it runs.", "success");
+      await refreshProjectRenders(state.project.id);
+      watchRender(result.render_id, state.project.id);
+    } finally {
+      button.disabled = state.project?.status !== "approved";
+    }
+  }
+
+  function setJobStatus(message, detail = "The AI job is running in the background.") {
+    $("#job-empty").hidden = true;
+    $("#job-status").hidden = false;
+    $("#job-message").textContent = message;
+    $("#job-detail").textContent = detail;
+    $("#generation-error").hidden = true;
+  }
+
+  async function waitForJob(jobId) {
+    state.activeJobId = jobId;
+    while (state.activeJobId === jobId) {
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      const job = await api(`/api/jobs/${encodeURIComponent(jobId)}`);
+      setJobStatus(job.message, job.status === "queued" ? "Waiting for a worker." : "Groq is generating structured story content.");
+      if (job.status === "succeeded") {
+        state.activeJobId = null;
+        const project = await api(`/api/projects/${encodeURIComponent(job.result.project_id)}`);
+        renderProject(project);
+        $("#project-summary").hidden = false;
+        $("#project-summary").textContent = "Your project and screenplay are saved locally.";
+        await Promise.all([refreshDashboard(), refreshLibrary()]);
+        showToast(job.message);
+        return;
+      }
+      if (job.status === "failed") {
+        state.activeJobId = null;
+        $("#job-status").hidden = true;
+        $("#job-empty").hidden = true;
+        $("#generation-error").textContent = job.error || "Generation failed. Check the local server log.";
+        $("#generation-error").hidden = false;
+        return;
+      }
+    }
+  }
+
+  async function startJob(path, payload, label) {
+    setJobStatus(label, "Queued locally; no progress is simulated.");
+    try {
+      const result = await api(path, { method: "POST", body: JSON.stringify(payload) });
+      await waitForJob(result.job_id);
+    } catch (error) {
+      state.activeJobId = null;
+      $("#job-status").hidden = true;
+      $("#job-empty").hidden = true;
+      $("#generation-error").textContent = error.message;
+      $("#generation-error").hidden = false;
+      throw error;
+    }
+  }
+
+  function generationPayload() {
+    const durationSelection = $("#duration").value;
+    const languageCode = $("#language-code").value;
+    return {
+      input_mode: state.inputMode,
+      source_text: $("#source-text").value,
+      language_code: languageCode,
+      language_name: languageCode === "custom" ? $("#custom-language").value : "",
+      category: $("#category").value,
+      duration_seconds: durationSelection === "custom" ? Number($("#custom-duration").value) : Number(durationSelection),
+      animation_style: $("#animation-style").value,
+      tone: $("#tone").value,
+      audience: $("#audience").value,
+    };
+  }
+
+  function parseDialogue(text, original) {
+    const oldLines = new Map(original.map((line) => [line.speaker.toLowerCase(), line]));
+    return text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).map((line) => {
+      const separator = line.indexOf(":");
+      if (separator <= 0) throw new Error("Write dialogue as “Speaker: words”, one line at a time.");
+      const speaker = line.slice(0, separator).trim();
+      const words = line.slice(separator + 1).trim();
+      if (!speaker || !words) throw new Error("Each dialogue line needs a speaker and words.");
+      const previous = oldLines.get(speaker.toLowerCase());
+      return { speaker, text: words, emotion: previous?.emotion || "neutral" };
+    });
+  }
+
+  function readScriptEditor() {
+    if (!state.project) throw new Error("Open a project before saving the script.");
+    const script = structuredClone(state.project.script);
+    script.title = $("#script-title").value.trim();
+    if (!script.title) throw new Error("Enter a script title.");
+    script.scenes = $$(".scene-card", $("#scene-list")).map((card, index) => {
+      const values = {};
+      $$("[data-field]", card).forEach((input) => { values[input.dataset.field] = input.value; });
+      const scene = structuredClone(state.project.script.scenes[index]);
+      const previousMotionSource = JSON.stringify([
+        scene.title,
+        scene.description,
+        scene.characters,
+        scene.action,
+        scene.dialogue,
+        scene.visual_instructions,
+      ]);
+      const previousEnvironmentSource = JSON.stringify([
+        scene.title,
+        scene.location,
+        scene.description,
+        scene.action,
+        scene.visual_instructions,
+      ]);
+      scene.title = values.title.trim();
+      scene.location = values.location.trim();
+      scene.characters = values.characters.split(",").map((item) => item.trim()).filter(Boolean);
+      scene.duration_seconds = Number(values.duration_seconds);
+      scene.description = values.description.trim();
+      scene.action = values.action.trim();
+      scene.dialogue = parseDialogue(values.dialogue, scene.dialogue);
+      scene.visual_instructions = values.visual_instructions.trim();
+      const updatedMotionSource = JSON.stringify([
+        scene.title,
+        scene.description,
+        scene.characters,
+        scene.action,
+        scene.dialogue,
+        scene.visual_instructions,
+      ]);
+      const updatedEnvironmentSource = JSON.stringify([
+        scene.title,
+        scene.location,
+        scene.description,
+        scene.action,
+        scene.visual_instructions,
+      ]);
+      if (previousMotionSource !== updatedMotionSource) scene.motion_cues = [];
+      if (previousEnvironmentSource !== updatedEnvironmentSource) scene.environment_elements = [];
+      scene.camera = values.camera.trim();
+      scene.sound_effects = values.sound_effects.split(/\r?\n/).map((item) => item.trim()).filter(Boolean);
+      scene.music_cue = values.music_cue.trim();
+      if (!scene.title || !scene.description || !scene.action || !scene.visual_instructions || !scene.camera || !scene.music_cue) {
+        throw new Error(`Complete the required fields in scene ${index + 1}.`);
+      }
+      if (!Number.isFinite(scene.duration_seconds) || scene.duration_seconds <= 0) {
+        throw new Error(`Scene ${index + 1} needs a positive duration.`);
+      }
+      return scene;
+    });
+    script.estimated_duration_seconds = Number(script.scenes.reduce((sum, scene) => sum + scene.duration_seconds, 0).toFixed(2));
+    return script;
+  }
+
+  async function saveScript(showMessage = true) {
+    const script = readScriptEditor();
+    const updated = await api(`/api/projects/${encodeURIComponent(state.project.id)}/save`, {
+      method: "PATCH",
+      body: JSON.stringify({ script }),
+    });
+    renderProject(updated);
+    if (showMessage) showEditorMessage("Script changes saved.", "success");
+    return updated;
+  }
+
+  async function handleSceneRegeneration(index, button) {
+    try {
+      const scene = $(`.scene-card[data-scene-index="${index}"]`, $("#scene-list"));
+      const instruction = $('[data-field="regenerate_instruction"]', scene).value;
+      await saveScript(false);
+      const currentButton = $(`[data-regenerate-scene="${index}"]`, $("#scene-list"));
+      currentButton.disabled = true;
+      await startJob(
+        `/api/projects/${encodeURIComponent(state.project.id)}/scenes/${index}/regenerate`,
+        { instruction },
+        `Regenerating scene ${index + 1}`,
+      );
+    } catch (error) {
+      showEditorMessage(error.message, "error");
+    } finally {
+      const currentButton = $(`[data-regenerate-scene="${index}"]`, $("#scene-list"));
+      if (currentButton) currentButton.disabled = false;
+    }
+  }
+
+  function updateInputMode(mode) {
+    state.inputMode = mode;
+    $$(".mode-button").forEach((button) => {
+      button.classList.toggle("selected", button.dataset.inputMode === mode);
+    });
+    $("#source-label").textContent = mode === "topic" ? "What should the video be about?" : "Paste or import your script";
+    $("#source-text").placeholder = mode === "topic"
+      ? "A shy young inventor builds a tiny robot that helps a lonely neighborhood reconnect..."
+      : "Paste a full script. The AI will preserve its important details while shaping it into scenes.";
+  }
+
+  async function boot() {
+    $$("[data-view]").forEach((button) => button.addEventListener("click", () => setView(button.dataset.view)));
+    $$(".mode-button").forEach((button) => button.addEventListener("click", () => updateInputMode(button.dataset.inputMode)));
+    $("#source-text").addEventListener("input", (event) => {
+      $("#char-count").textContent = `${event.target.value.length.toLocaleString()} / 30,000`;
+    });
+    $("#language-code").addEventListener("change", (event) => {
+      $("#custom-language").hidden = event.target.value !== "custom";
+      $("#custom-language").required = event.target.value === "custom";
+    });
+    $("#duration").addEventListener("change", (event) => {
+      $("#custom-duration").hidden = event.target.value !== "custom";
+      $("#custom-duration").required = event.target.value === "custom";
+    });
+    $("#script-file").addEventListener("change", async (event) => {
+      const file = event.target.files?.[0];
+      if (!file) return;
+      if (file.size > 1_000_000) {
+        showToast("Text files must be 1 MB or smaller.", "error");
+        event.target.value = "";
+        return;
+      }
+      try {
+        updateInputMode("script");
+        $("#source-text").value = await file.text();
+        $("#char-count").textContent = `${$("#source-text").value.length.toLocaleString()} / 30,000`;
+        showToast(`Loaded ${file.name}`);
+      } catch {
+        showToast("The selected text file could not be read.", "error");
+      }
+    });
+    $("#create-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      $("#form-error").hidden = true;
+      $("#generate-button").disabled = true;
+      $("#project-editor").hidden = true;
+      $("#project-summary").hidden = true;
+      try {
+        const payload = generationPayload();
+        if (!payload.source_text.trim()) throw new Error("Enter a topic or script first.");
+        await startJob("/api/generations", payload, "Generating concepts and a complete script");
+      } catch (error) {
+        $("#form-error").textContent = error.message;
+        $("#form-error").hidden = false;
+      } finally {
+        $("#generate-button").disabled = false;
+      }
+    });
+    $("#save-script").addEventListener("click", async () => {
+      try {
+        await saveScript();
+      } catch (error) {
+        showEditorMessage(error.message, "error");
+      }
+    });
+    $("#approve-script").addEventListener("click", async () => {
+      const button = $("#approve-script");
+      button.disabled = true;
+      try {
+        await saveScript(false);
+        const approved = await api(`/api/projects/${encodeURIComponent(state.project.id)}/approve`, {
+          method: "PATCH",
+          body: JSON.stringify({}),
+        });
+        renderProject(approved);
+        showEditorMessage("Script approved. You can now render a local, code-generated MP4.", "success");
+        await refreshDashboard();
+      } catch (error) {
+        showEditorMessage(error.message, "error");
+      } finally {
+        button.disabled = false;
+      }
+    });
+    $("#project-editor").addEventListener("click", async (event) => {
+      const conceptButton = event.target.closest("[data-concept-id]");
+      if (conceptButton) {
+        conceptButton.disabled = true;
+        try {
+          await saveScript(false);
+          await startJob(
+            `/api/projects/${encodeURIComponent(state.project.id)}/select-concept`,
+            { concept_id: conceptButton.dataset.conceptId },
+            "Writing a screenplay for the selected concept",
+          );
+        } catch (error) {
+          showEditorMessage(error.message, "error");
+        } finally {
+          conceptButton.disabled = false;
+        }
+        return;
+      }
+      const regenerateButton = event.target.closest("[data-regenerate-scene]");
+      if (regenerateButton) {
+        await handleSceneRegeneration(Number(regenerateButton.dataset.regenerateScene), regenerateButton);
+      }
+    });
+    document.addEventListener("click", async (event) => {
+      const projectButton = event.target.closest("[data-project-id]");
+      if (!projectButton) return;
+      try {
+        const project = await api(`/api/projects/${encodeURIComponent(projectButton.dataset.projectId)}`);
+        renderProject(project);
+        setView("create");
+        $("#project-editor").scrollIntoView({ behavior: "smooth", block: "start" });
+      } catch (error) {
+        showToast(error.message, "error");
+      }
+    });
+    $("#render-video").addEventListener("click", async () => {
+      try {
+        await startRender();
+      } catch (error) {
+        showEditorMessage(error.message, "error");
+      }
+    });
+    $("#refresh-videos").addEventListener("click", refreshVideoLibrary);
+    $("#theme-toggle").addEventListener("click", () => {
+      document.body.classList.toggle("light-theme");
+      localStorage.setItem("studio-theme", document.body.classList.contains("light-theme") ? "light" : "dark");
+    });
+    if (localStorage.getItem("studio-theme") === "light") document.body.classList.add("light-theme");
+    await Promise.all([refreshDashboard(), loadSettings()]);
+  }
+
+  boot().catch((error) => showToast(error.message, "error"));
+})();

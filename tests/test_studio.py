@@ -1,0 +1,661 @@
+import base64
+import io
+import tempfile
+import unittest
+import json
+import os
+import wave
+from pathlib import Path
+from threading import Thread
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+from unittest.mock import patch
+
+import studio
+
+
+def generation_payload():
+    return {
+        "input_mode": "topic",
+        "source_text": "A shy inventor helps a small town through an unexpected blackout.",
+        "language_code": "en",
+        "language_name": "",
+        "category": "storytelling",
+        "duration_seconds": 60,
+        "animation_style": "stick_figure",
+        "tone": "warm and funny",
+        "audience": "general audience",
+    }
+
+
+def wav_bytes(duration_seconds):
+    sample_rate = 8000
+    frame_count = int(sample_rate * duration_seconds)
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as audio_file:
+        audio_file.setnchannels(1)
+        audio_file.setsampwidth(2)
+        audio_file.setframerate(sample_rate)
+        audio_file.writeframes(b"\0\0" * frame_count)
+    return buffer.getvalue()
+
+
+def valid_script(language_code="en", scene_count=1):
+    return {
+        "title": "The Lantern Maker",
+        "language_code": language_code,
+        "estimated_duration_seconds": 15 * scene_count,
+        "scenes": [
+            {
+                "id": f"scene_{index}",
+                "title": f"The lights go out {index}",
+                "description": "A sudden blackout leaves the neighborhood in darkness.",
+                "location": "Town square",
+                "characters": ["Mira"],
+                "action": "Mira searches for a way to help.",
+                "dialogue": [
+                    {"speaker": "Mira", "text": "I have an idea.", "emotion": "hopeful"}
+                ],
+                "visual_instructions": "Show Mira lighting a handmade lantern.",
+                "camera": "Slow push-in.",
+                "sound_effects": ["Power click"],
+                "music_cue": "Soft hopeful strings",
+                "duration_seconds": 12,
+            }
+            for index in range(1, scene_count + 1)
+        ],
+    }
+
+
+def valid_generation_result():
+    score = {key: 8 for key in studio.SCORE_KEYS}
+    concepts = []
+    for index in range(1, 4):
+        concepts.append(
+            {
+                "id": f"concept_{index}",
+                "title": f"Concept {index}",
+                "hook": "A surprising beginning.",
+                "summary": "A compact story about helping a community.",
+                "characters": ["Mira"],
+                "conflict": "The town loses power.",
+                "twist": "The blackout reveals a hidden community project.",
+                "ending": "The neighbors solve the problem together.",
+                "estimated_duration_seconds": 60,
+                "scores": score,
+                "score_reason": "Clear stakes and strong animation potential.",
+            }
+        )
+    return {
+        "concepts": concepts,
+        "selected_concept_id": "concept_2",
+        "selection_reason": "Concept two has the clearest emotional payoff.",
+        "script": valid_script(),
+    }
+
+
+def valid_concepts_result():
+    result = valid_generation_result()
+    return {
+        "concepts": result["concepts"],
+        "selected_concept_id": result["selected_concept_id"],
+        "selection_reason": result["selection_reason"],
+    }
+
+
+class GenerationValidationTests(unittest.TestCase):
+    def test_normalizes_language_and_accepts_custom_duration(self):
+        normalized = studio.normalize_generation_payload(
+            {**generation_payload(), "duration_seconds": 600}
+        )
+        self.assertEqual(normalized["language_name"], "English")
+        self.assertEqual(normalized["duration_seconds"], 600)
+
+    def test_accepts_custom_language_name(self):
+        normalized = studio.normalize_generation_payload(
+            {
+                **generation_payload(),
+                "language_code": "custom",
+                "language_name": "Swahili",
+            }
+        )
+        self.assertEqual(normalized["language_name"], "Swahili")
+
+    def test_rejects_malformed_types_and_unsupported_options(self):
+        for update in (
+            {"input_mode": []},
+            {"language_code": []},
+            {"category": []},
+            {"category": "unknown"},
+            {"duration_seconds": True},
+            {"duration_seconds": 601},
+            {"animation_style": "random"},
+            {"source_text": ""},
+        ):
+            with self.subTest(update=update):
+                with self.assertRaises(ValueError):
+                    studio.normalize_generation_payload(
+                        {**generation_payload(), **update}
+                    )
+
+    def test_validates_three_scores_and_selected_concept(self):
+        result = studio._validate_generation_result(valid_generation_result(), "en")
+        self.assertEqual(len(result["concepts"]), 3)
+        self.assertEqual(result["selected_concept_id"], "concept_2")
+        self.assertEqual(result["concepts"][1]["overall_score"], 8)
+
+    def test_rejects_script_in_wrong_language(self):
+        with self.assertRaisesRegex(studio.StudioError, "language"):
+            studio.validate_script(valid_script("te"), "en")
+
+    def test_derives_missing_or_overlong_visual_instructions_from_scene(self):
+        for value in (None, "", "too long " * 300):
+            script = valid_script()
+            if value is None:
+                script["scenes"][0].pop("visual_instructions")
+            else:
+                script["scenes"][0]["visual_instructions"] = value
+            with self.subTest(value="missing" if value is None else len(value)):
+                with self.assertLogs(studio.LOGGER, level="WARNING") as logs:
+                    clean = studio.validate_script(script, "en")
+                visual_instructions = clean["scenes"][0]["visual_instructions"]
+                self.assertIn("blackout", visual_instructions)
+                self.assertIn("searches for a way to help", visual_instructions)
+                self.assertLessEqual(len(visual_instructions), 2000)
+                self.assertIn("derived them from its description and action", logs.output[0])
+
+    def test_derives_missing_or_overlong_camera_direction_from_visual_instructions(self):
+        for value in (None, "", "too long " * 100):
+            script = valid_script()
+            if value is None:
+                script["scenes"][0].pop("camera")
+            else:
+                script["scenes"][0]["camera"] = value
+            with self.subTest(value="missing" if value is None else len(value)):
+                with self.assertLogs(studio.LOGGER, level="WARNING") as logs:
+                    clean = studio.validate_script(script, "en")
+                self.assertEqual(
+                    clean["scenes"][0]["camera"],
+                    "Show Mira lighting a handmade lantern.",
+                )
+                self.assertIn(
+                    "derived it from its visual instructions",
+                    logs.output[0],
+                )
+
+    def test_normalizes_structured_sound_cues(self):
+        script = valid_script()
+        script["scenes"][0]["sound_effects"] = [
+            {"description": "A lantern clicks on."},
+            {"cue": "Gentle chime"},
+        ]
+        clean = studio.validate_script(script, "en")
+        self.assertEqual(
+            clean["scenes"][0]["sound_effects"],
+            ["A lantern clicks on.", "Gentle chime"],
+        )
+
+    def test_normalizes_scene_environment_elements_and_rejects_unknown_kinds(self):
+        script = valid_script()
+        script["scenes"][0]["environment_elements"] = [
+            {"kind": "tree", "label": "Oak tree", "action": "sway", "position": "left"},
+            {"kind": "animal", "label": "Owl", "action": "fly", "position": "background"},
+        ]
+        clean = studio.validate_script(script, "en")
+        self.assertEqual(
+            clean["scenes"][0]["environment_elements"],
+            script["scenes"][0]["environment_elements"],
+        )
+
+        script["scenes"][0]["environment_elements"][0]["kind"] = "spaceship"
+        with self.assertRaisesRegex(studio.StudioError, "environment element kind"):
+            studio.validate_script(script, "en")
+
+    def test_rejects_invalid_concept_scores(self):
+        result = valid_generation_result()
+        result["concepts"][0]["scores"]["hook_strength"] = 11
+        with self.assertRaisesRegex(studio.StudioError, "score"):
+            studio._validate_generation_result(result, "en")
+
+    def test_generation_prompt_declares_each_score_field(self):
+        progress = []
+        with patch.object(
+            studio,
+            "_post_groq",
+            side_effect=[
+                valid_concepts_result(),
+                valid_script(scene_count=3),
+                valid_script(scene_count=1),
+            ],
+        ) as post:
+            result = studio._generate_concepts_and_script(
+                studio.normalize_generation_payload(generation_payload()),
+                on_progress=progress.append,
+            )
+
+        concept_request = json.loads(post.call_args_list[0].args[0][1]["content"])
+        script_request = json.loads(post.call_args_list[1].args[0][1]["content"])
+        shape = concept_request["requirements"]["output_shape"]
+        score_schema = shape["concepts"][0]["scores"]
+        self.assertEqual(set(score_schema), set(studio.SCORE_KEYS))
+        self.assertEqual(
+            script_request["scene_schema"]["sound_effects"],
+            ["sound cue string; use [] if none"],
+        )
+        self.assertIn("environment_elements", script_request["scene_schema"])
+        self.assertIn("forests should include", script_request["scene_timing_guidance"])
+        self.assertIn("animals mentioned in the scene", script_request["scene_timing_guidance"])
+        self.assertIn(
+            "visual_instructions to one concise sentence",
+            script_request["scene_timing_guidance"],
+        )
+        self.assertIn(
+            "camera to one short framing or movement direction",
+            script_request["scene_timing_guidance"],
+        )
+        self.assertEqual(result["selected_concept_id"], "concept_2")
+        self.assertEqual(len(result["script"]["scenes"]), 4)
+        self.assertEqual(progress, [
+            "Concepts scored; writing the selected screenplay",
+            "Writing screenplay part 1 of 2",
+            "Writing screenplay part 2 of 2",
+        ])
+        self.assertEqual(post.call_args_list[0].kwargs["max_tokens"], 900)
+        self.assertEqual(post.call_args_list[1].kwargs["max_tokens"], 900)
+        self.assertEqual(post.call_args_list[2].kwargs["max_tokens"], 900)
+
+    def test_long_screenplay_is_batched_and_scene_ids_remain_unique(self):
+        project = studio.normalize_generation_payload(
+            {**generation_payload(), "duration_seconds": 75}
+        )
+        concept = valid_concepts_result()["concepts"][0]
+        with patch.object(
+            studio,
+            "_post_groq",
+            side_effect=[valid_script(scene_count=3), valid_script(scene_count=2)],
+        ) as post:
+            script = studio._generate_selected_script(project, concept)
+
+        self.assertEqual(post.call_count, 2)
+        self.assertEqual(len(script["scenes"]), 5)
+        self.assertEqual(
+            [scene["id"] for scene in script["scenes"]],
+            [f"scene_{index}" for index in range(1, 6)],
+        )
+
+    def test_short_screenplay_part_requests_only_its_missing_scenes_once(self):
+        project = studio.normalize_generation_payload(generation_payload())
+        concept = valid_concepts_result()["concepts"][0]
+        with patch.object(
+            studio,
+            "_post_groq",
+            side_effect=[
+                valid_script(scene_count=2),
+                valid_script(scene_count=1),
+                valid_script(scene_count=1),
+            ],
+        ) as post:
+            script = studio._generate_selected_script(project, concept)
+
+        self.assertEqual(post.call_count, 3)
+        self.assertEqual(len(script["scenes"]), 4)
+        self.assertEqual(
+            [scene["id"] for scene in script["scenes"]],
+            ["scene_1", "scene_2", "scene_3", "scene_4"],
+        )
+        follow_up = json.loads(post.call_args_list[1].args[0][1]["content"])
+        self.assertEqual(follow_up["part"]["scene_numbers"], [3])
+        self.assertEqual(follow_up["part"]["scene_count"], 1)
+        self.assertIsNone(follow_up["user_source"])
+        self.assertEqual(len(follow_up["previous_scenes"]), 2)
+        self.assertIn(
+            "Do not repeat or rewrite any previous scene.",
+            follow_up["scene_timing_guidance"],
+        )
+        self.assertEqual(post.call_args_list[1].kwargs["max_tokens"], 600)
+
+    def test_local_env_overrides_shared_env_and_environment_has_highest_priority(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            shared = root / "Youtube_Automation"
+            local = root / "AI_Video_Creation_Studio_Agent"
+            shared.mkdir()
+            local.mkdir()
+            (shared / ".env").write_text("GROQ_API_KEY=shared-key\n", encoding="utf-8")
+            (local / ".env").write_text("GROQ_API_KEY=local-key\n", encoding="utf-8")
+            with (
+                patch.object(studio, "APP_DIR", local),
+                patch.dict(os.environ, {}, clear=True),
+            ):
+                self.assertEqual(studio._configuration()["GROQ_API_KEY"], "local-key")
+            with (
+                patch.object(studio, "APP_DIR", local),
+                patch.dict(os.environ, {"GROQ_API_KEY": "environment-key"}, clear=True),
+            ):
+                self.assertEqual(
+                    studio._configuration()["GROQ_API_KEY"],
+                    "environment-key",
+                )
+
+
+class SpeechAudioTests(unittest.TestCase):
+    def test_sarvam_wav_response_is_cached_and_duration_is_measured(self):
+        audio_data = wav_bytes(0.75)
+        response_body = json.dumps(
+            {"audios": [base64.b64encode(audio_data).decode("ascii")]}
+        ).encode("utf-8")
+
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self):
+                return response_body
+
+        with tempfile.TemporaryDirectory() as temporary:
+            with (
+                patch.object(studio, "TTS_CACHE_DIR", Path(temporary)),
+                patch.object(
+                    studio,
+                    "_configuration",
+                    return_value={"SARVAM_API_KEY": "test-key"},
+                ),
+                patch.object(studio, "urlopen", return_value=FakeResponse()) as request,
+            ):
+                first_audio, duration = studio._sarvam_dialogue_audio("Hello there.", "en")
+                second_audio, cached_duration = studio._sarvam_dialogue_audio("Hello there.", "en")
+
+        self.assertEqual(first_audio, audio_data)
+        self.assertEqual(second_audio, audio_data)
+        self.assertAlmostEqual(duration, 0.75, places=2)
+        self.assertAlmostEqual(cached_duration, 0.75, places=2)
+        request.assert_called_once()
+        self.assertEqual(request.call_args.args[0].get_header("Api-subscription-key"), "test-key")
+
+    def test_sarvam_configuration_errors_are_explicit(self):
+        with patch.object(studio, "_configuration", return_value={}):
+            with self.assertRaisesRegex(studio.StudioError, "SARVAM_API_KEY"):
+                studio._sarvam_settings("en")
+
+    def test_speech_audio_cues_follow_measured_line_durations(self):
+        first_audio = wav_bytes(0.65)
+        second_audio = wav_bytes(0.5)
+        props = {
+            "scenes": [
+                {
+                    "duration_seconds": 0.5,
+                    "dialogue": [
+                        {"speaker": "Mira", "text": "I have an idea."},
+                        {"speaker": "Mira", "text": "Let's go!"},
+                    ],
+                }
+            ]
+        }
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            renderer_dir = root / "renderer"
+            work_dir = root / "work"
+            with (
+                patch.object(studio, "RENDERER_DIR", renderer_dir),
+                patch.object(
+                    studio,
+                    "_sarvam_dialogue_audio",
+                    side_effect=[(first_audio, 0.65), (second_audio, 0.5)],
+                ) as generate_audio,
+            ):
+                public_audio_dir = studio._prepare_speech_audio(
+                    props,
+                    {"language_code": "en"},
+                    work_dir,
+                    "render-test",
+                )
+
+            cues = props["audio_cues"]
+            self.assertEqual([cue["start_seconds"] for cue in cues], [0.35, 1.18])
+            self.assertAlmostEqual(props["scenes"][0]["duration_seconds"], 1.93, places=2)
+            self.assertAlmostEqual(props["estimated_duration_seconds"], 1.93, places=2)
+            self.assertEqual(generate_audio.call_count, 2)
+            self.assertTrue((public_audio_dir / "scene_1_line_1.wav").is_file())
+            self.assertTrue((public_audio_dir / "scene_1_line_2.wav").is_file())
+            final_silence = props["scenes"][-1]["duration_seconds"] - (
+                cues[-1]["start_seconds"] + cues[-1]["duration_seconds"]
+            )
+            self.assertGreaterEqual(final_silence, 0)
+            self.assertLessEqual(final_silence, studio.MAX_SPEECH_SILENCE_SECONDS)
+
+    def test_scene_narration_keeps_inter_scene_silence_within_three_seconds(self):
+        props = {
+            "scenes": [
+                {
+                    "duration_seconds": 15,
+                    "description": "Mira watches as neighbors approach across the courtyard.",
+                    "action": "Mira guides the neighbors across the moonlit square.",
+                    "visual_instructions": "Show Mira leading the neighbors to the lantern.",
+                    "dialogue": [{"speaker": "Mira", "text": "I have an idea."}],
+                },
+                {
+                    "duration_seconds": 15,
+                    "description": "The neighbors gather beneath the lantern and share their stories.",
+                    "action": "Everyone celebrates together in the town square.",
+                    "visual_instructions": "Show the townspeople celebrating beneath the lantern.",
+                    "dialogue": [],
+                },
+            ]
+        }
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            renderer_dir = root / "renderer"
+            work_dir = root / "work"
+            with (
+                patch.object(studio, "RENDERER_DIR", renderer_dir),
+                patch.object(
+                    studio,
+                    "_sarvam_dialogue_audio",
+                    side_effect=[
+                        (wav_bytes(4), 4.0),
+                        (wav_bytes(8), 8.0),
+                        (wav_bytes(12), 12.0),
+                    ],
+                ) as generate_audio,
+            ):
+                studio._prepare_speech_audio(
+                    props,
+                    {"language_code": "en"},
+                    work_dir,
+                    "narration-test",
+                )
+            narration_file_exists = (
+                renderer_dir
+                / "public"
+                / "studio-audio"
+                / "narration-test"
+                / "scene_1_narration.wav"
+            ).is_file()
+
+        cues = props["audio_cues"]
+        self.assertEqual(generate_audio.call_count, 3)
+        self.assertEqual(
+            [cue.get("is_narration", False) for cue in cues],
+            [False, True, True],
+        )
+        self.assertEqual([cue["start_seconds"] for cue in cues], [0.35, 4.53, 0.35])
+        first_scene_end = props["scenes"][0]["duration_seconds"]
+        first_narration_end = cues[1]["start_seconds"] + cues[1]["duration_seconds"]
+        inter_scene_silence = first_scene_end - first_narration_end + cues[2]["start_seconds"]
+        self.assertAlmostEqual(inter_scene_silence, 3.0, places=2)
+        final_scene_silence = props["scenes"][-1]["duration_seconds"] - (
+            cues[-1]["start_seconds"] + cues[-1]["duration_seconds"]
+        )
+        self.assertAlmostEqual(final_scene_silence, 2.65, places=2)
+        self.assertLessEqual(final_scene_silence, studio.MAX_SPEECH_SILENCE_SECONDS)
+        self.assertAlmostEqual(props["estimated_duration_seconds"], 30.18, places=2)
+        self.assertTrue(narration_file_exists)
+
+
+class ProjectPersistenceTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        root = Path(self.temporary.name)
+        self.data_patch = patch.object(studio, "DATA_DIR", root)
+        self.database_patch = patch.object(studio, "DATABASE_PATH", root / "studio.sqlite3")
+        self.render_output_patch = patch.object(studio, "RENDER_OUTPUT_DIR", root / "renders")
+        self.data_patch.start()
+        self.database_patch.start()
+        self.render_output_patch.start()
+        self.addCleanup(self.data_patch.stop)
+        self.addCleanup(self.database_patch.stop)
+        self.addCleanup(self.render_output_patch.stop)
+        studio.initialize_db()
+
+    def create_project(self):
+        payload = studio.normalize_generation_payload(generation_payload())
+        result = studio._validate_generation_result(valid_generation_result(), "en")
+        return studio._save_project(payload, result)
+
+    def test_health_reports_speech_configuration_without_exposing_keys(self):
+        server = studio.LocalStudioServer(("127.0.0.1", 0), studio.RequestHandler)
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        with patch.object(
+            studio,
+            "_configuration",
+            return_value={
+                "GROQ_API_KEY": "groq-test-secret",
+                "SARVAM_API_KEY": "sarvam-test-secret",
+            },
+        ):
+            with urlopen(f"http://127.0.0.1:{server.server_port}/api/health") as response:
+                body = response.read().decode("utf-8")
+                health = json.loads(body)
+
+        self.assertTrue(health["groq_configured"])
+        self.assertTrue(health["sarvam_configured"])
+        self.assertNotIn("groq-test-secret", body)
+        self.assertNotIn("sarvam-test-secret", body)
+
+    def test_saves_and_reopens_a_project(self):
+        payload = studio.normalize_generation_payload(generation_payload())
+        result = studio._validate_generation_result(valid_generation_result(), "en")
+        project_id = studio._save_project(payload, result)
+
+        project = studio.get_project(project_id)
+        self.assertEqual(project["title"], "The Lantern Maker")
+        self.assertEqual(project["selected_concept_id"], "concept_2")
+        self.assertEqual(project["script"]["scenes"][0]["dialogue"][0]["speaker"], "Mira")
+
+    def test_script_edits_are_saved_and_reset_approval(self):
+        payload = studio.normalize_generation_payload(generation_payload())
+        result = studio._validate_generation_result(valid_generation_result(), "en")
+        project_id = studio._save_project(payload, result)
+        with studio._connect() as connection:
+            connection.execute(
+                "UPDATE projects SET status='approved' WHERE id=?",
+                (project_id,),
+            )
+        script = valid_script()
+        script["title"] = "Edited Lantern Story"
+
+        project = studio._save_edited_script(project_id, {"script": script})
+        self.assertEqual(project["title"], "Edited Lantern Story")
+        self.assertEqual(project["status"], "script_ready")
+
+    def test_render_requires_approved_script(self):
+        project_id = self.create_project()
+        renderer_dir = Path(self.temporary.name) / "renderer"
+        (renderer_dir / "node_modules" / "@remotion" / "renderer").mkdir(parents=True)
+        with (
+            patch.object(studio, "RENDERER_DIR", renderer_dir),
+            patch.object(studio.shutil, "which", return_value="node"),
+            patch.object(studio.RENDER_EXECUTOR, "submit") as submit,
+        ):
+            with self.assertRaisesRegex(ValueError, "Approve"):
+                studio._create_render_job(project_id)
+        submit.assert_not_called()
+
+    def test_approved_render_is_persisted_and_duplicate_is_rejected(self):
+        project_id = self.create_project()
+        with studio._connect() as connection:
+            connection.execute("UPDATE projects SET status='approved' WHERE id=?", (project_id,))
+        renderer_dir = Path(self.temporary.name) / "renderer"
+        (renderer_dir / "node_modules" / "@remotion" / "renderer").mkdir(parents=True)
+        completed_future = studio.Future()
+        completed_future.set_result(None)
+        with (
+            patch.object(studio, "RENDERER_DIR", renderer_dir),
+            patch.object(studio.shutil, "which", return_value="node"),
+            patch.object(studio.RENDER_EXECUTOR, "submit", return_value=completed_future) as submit,
+        ):
+            render_id = studio._create_render_job(project_id)
+            self.assertEqual(submit.call_count, 1)
+            render = studio._get_render(render_id)
+            self.assertEqual(render["status"], "queued")
+            self.assertEqual(render["project_id"], project_id)
+            self.assertTrue(render["output_filename"].endswith(".mp4"))
+            with self.assertRaisesRegex(ValueError, "already running"):
+                studio._create_render_job(project_id)
+
+    def test_range_video_route_streams_saved_mp4(self):
+        project_id = self.create_project()
+        render_id = "render-test"
+        output_filename = f"story_{render_id}.mp4"
+        video_bytes = b"0123456789" * 200
+        studio.RENDER_OUTPUT_DIR.mkdir(parents=True)
+        (studio.RENDER_OUTPUT_DIR / output_filename).write_bytes(video_bytes)
+        now = studio._utc_now()
+        with studio._connect() as connection:
+            connection.execute(
+                "INSERT INTO render_jobs "
+                "(id, project_id, status, message, output_filename, created_at, updated_at) "
+                "VALUES (?, ?, 'succeeded', ?, ?, ?, ?)",
+                (render_id, project_id, "Video ready", output_filename, now, now),
+            )
+        server = studio.LocalStudioServer(("127.0.0.1", 0), studio.RequestHandler)
+        server.app_token = "local-test-token"
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        request = Request(
+            f"http://127.0.0.1:{server.server_port}/api/renders/{render_id}/video"
+            f"?token={server.app_token}",
+            headers={"Range": "bytes=10-29"},
+        )
+        with urlopen(request) as response:
+            self.assertEqual(response.status, 206)
+            self.assertEqual(response.headers["Content-Range"], f"bytes 10-29/{len(video_bytes)}")
+            self.assertEqual(response.read(), video_bytes[10:30])
+        unauthorized = Request(
+            f"http://127.0.0.1:{server.server_port}/api/renders/{render_id}/video"
+        )
+        with self.assertRaises(HTTPError) as error:
+            urlopen(unauthorized)
+        self.assertEqual(error.exception.code, 403)
+
+    def test_video_access_token_is_redacted_from_request_logs(self):
+        handler = studio.RequestHandler.__new__(studio.RequestHandler)
+        with (
+            patch.object(handler, "address_string", return_value="127.0.0.1"),
+            patch.object(studio.LOGGER, "info") as log_info,
+        ):
+            handler.log_message(
+                '"%s" %s %s',
+                "GET /api/renders/test/video?token=do-not-log HTTP/1.1",
+                206,
+                "-",
+            )
+        logged_text = " ".join(str(argument) for argument in log_info.call_args.args)
+        self.assertNotIn("do-not-log", logged_text)
+        self.assertIn("token=[redacted]", logged_text)
+
+
+if __name__ == "__main__":
+    unittest.main()

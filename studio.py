@@ -1,0 +1,2216 @@
+from __future__ import annotations
+
+import argparse
+import base64
+import hashlib
+import io
+import itertools
+import json
+import logging
+import os
+import queue
+import re
+import secrets
+import shutil
+import sqlite3
+import subprocess
+import threading
+import time
+import uuid
+import webbrowser
+import wave
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.request import Request, urlopen
+
+
+APP_DIR = Path(__file__).resolve().parent
+STATIC_DIR = APP_DIR / "static"
+DATA_DIR = APP_DIR / "data"
+DATABASE_PATH = DATA_DIR / "studio.sqlite3"
+RENDERER_DIR = APP_DIR / "renderer"
+RENDER_OUTPUT_DIR = DATA_DIR / "renders"
+RENDER_WORK_DIR = DATA_DIR / "render_jobs"
+TTS_CACHE_DIR = DATA_DIR / "tts_cache"
+GROQ_API_ROOT = "https://api.groq.com/openai/v1"
+SARVAM_API_ROOT = "https://api.sarvam.ai"
+DEFAULT_MODEL = "qwen/qwen3.8-27b"
+DEFAULT_SARVAM_MODEL = "bulbul:v4-flash"
+MAX_BODY_BYTES = 1_000_000
+MAX_INPUT_CHARS = 30_000
+MAX_SCENES = 160
+LOGGER = logging.getLogger("ai_video_studio")
+EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="studio-ai")
+RENDER_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="story-render")
+RENDER_TIMEOUT_SECONDS = 3 * 60 * 60
+SPEECH_CUE_GAP_SECONDS = 0.18
+SPEECH_LEAD_IN_SECONDS = 0.35
+MAX_SPEECH_SILENCE_SECONDS = 3.0
+SPEECH_WORDS_PER_SECOND_DEFAULT = 2.0
+
+LANGUAGES = {
+    "en": "English",
+    "te": "Telugu",
+    "hi": "Hindi",
+    "ta": "Tamil",
+    "kn": "Kannada",
+    "ml": "Malayalam",
+    "bn": "Bengali",
+    "mr": "Marathi",
+    "gu": "Gujarati",
+    "es": "Spanish",
+    "fr": "French",
+    "ar": "Arabic",
+    "pt": "Portuguese",
+    "id": "Indonesian",
+}
+CATEGORIES = {
+    "comedy",
+    "education",
+    "motivation",
+    "entertainment",
+    "storytelling",
+    "horror",
+    "adventure",
+    "fantasy",
+    "business",
+    "facts",
+    "news_explainer",
+    "custom",
+}
+ANIMATION_STYLES = {"stick_figure", "3d"}
+SCORE_KEYS = (
+    "hook_strength",
+    "story_clarity",
+    "audience_engagement",
+    "originality",
+    "emotional_impact",
+    "duration_suitability",
+    "visual_potential",
+)
+MOTION_ACTIONS = {
+    "celebrate",
+    "dance",
+    "enter",
+    "fight",
+    "gesture",
+    "hug",
+    "jump",
+    "look",
+    "point",
+    "reach",
+    "react",
+    "run",
+    "sit",
+    "stand",
+    "talk",
+    "turn",
+    "walk",
+    "wave",
+}
+ENVIRONMENT_KINDS = {
+    "animal",
+    "building",
+    "cloud",
+    "fence",
+    "flower",
+    "mountain",
+    "moon",
+    "plant",
+    "rock",
+    "stars",
+    "sun",
+    "tree",
+    "water",
+}
+ENVIRONMENT_ACTIONS = {
+    "fly",
+    "graze",
+    "hop",
+    "run",
+    "rustle",
+    "still",
+    "sway",
+    "swim",
+    "walk",
+}
+ENVIRONMENT_POSITIONS = {"background", "center", "left", "right"}
+SARVAM_LANGUAGE_CODES = {
+    "bn": "bn-IN",
+    "en": "en-IN",
+    "gu": "gu-IN",
+    "hi": "hi-IN",
+    "kn": "kn-IN",
+    "mr": "mr-IN",
+    "ta": "ta-IN",
+    "te": "te-IN",
+}
+SARVAM_DEFAULT_SPEAKERS = {
+    "bn": "roopa_bn_conversational",
+    "en": "shubh_en_narration",
+    "gu": "pooja_gu_conversation",
+    "hi": "shubh_hi_stories_dramatic",
+    "kn": "chaitra_kn_narration",
+    "mr": "ritu_mr_narration",
+    "ta": "vijay_ta_narration",
+    "te": "kavitha_te_narration",
+}
+
+
+class StudioError(Exception):
+    pass
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _read_env_file(path: Path) -> dict[str, str]:
+    if not path.is_file():
+        return {}
+    values = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        candidate = line.strip()
+        if candidate.startswith("export "):
+            candidate = candidate[7:].lstrip()
+        if not candidate or candidate.startswith("#"):
+            continue
+        name, separator, value = candidate.partition("=")
+        if separator and name.strip():
+            values[name.strip()] = value.strip().strip("\"'")
+    return values
+
+
+def _configuration() -> dict[str, str]:
+    values = {}
+    for path in (
+        APP_DIR.parent / "Youtube_Automation" / ".env",
+        APP_DIR / ".env",
+    ):
+        values.update(_read_env_file(path))
+    values.update(os.environ)
+    return values
+
+
+def _groq_api_key() -> str:
+    key = _configuration().get("GROQ_API_KEY", "").strip()
+    if not key:
+        raise StudioError(
+            "Groq is not configured. Set GROQ_API_KEY in this app's .env file "
+            "or the environment."
+        )
+    return key
+
+
+def _groq_model() -> str:
+    return _configuration().get("GROQ_MODEL", DEFAULT_MODEL).strip() or DEFAULT_MODEL
+
+
+def _rate_limit_delay(exc: HTTPError, detail: str) -> float:
+    retry_after = exc.headers.get("Retry-After") if exc.headers else None
+    if retry_after:
+        try:
+            return max(0.0, float(retry_after))
+        except ValueError:
+            try:
+                retry_time = parsedate_to_datetime(retry_after)
+                return max(
+                    0.0,
+                    (retry_time - datetime.now(retry_time.tzinfo)).total_seconds(),
+                )
+            except (TypeError, ValueError, OverflowError):
+                pass
+    match = re.search(r"try again in\s+(\d+(?:\.\d+)?)\s*(ms|seconds?|secs?|s)\b", detail, re.I)
+    if not match:
+        return 0
+    delay = float(match.group(1))
+    return delay / 1000 if match.group(2).lower() == "ms" else delay
+
+
+def _post_groq(messages: list[dict], max_tokens: int = 8192) -> dict:
+    payload = json.dumps(
+        {
+            "model": _groq_model(),
+            "temperature": 0.35,
+            "max_tokens": max_tokens,
+            "response_format": {"type": "json_object"},
+            "messages": messages,
+        },
+        ensure_ascii=False,
+    ).encode("utf-8")
+    headers = {
+        "Authorization": f"Bearer {_groq_api_key()}",
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "User-Agent": "AI-Video-Creation-Studio/1.0",
+    }
+
+    total_wait = 0.0
+    retries = 0
+    while True:
+        request = Request(
+            f"{GROQ_API_ROOT}/chat/completions",
+            data=payload,
+            headers=headers,
+            method="POST",
+        )
+        try:
+            with urlopen(request, timeout=180) as response:
+                response_data = json.loads(response.read())
+        except HTTPError as exc:
+            try:
+                error_data = json.loads(exc.read())
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                error_data = {}
+            error = error_data.get("error", {}) if isinstance(error_data, dict) else {}
+            detail = error.get("message", "") if isinstance(error, dict) else ""
+            if exc.code == 429:
+                delay = _rate_limit_delay(exc, detail)
+                if retries < 2 and delay > 0 and total_wait + delay <= 90:
+                    retries += 1
+                    total_wait += delay
+                    LOGGER.warning("Groq rate limited a Studio job; retry %d in %.1fs.", retries, delay)
+                    time.sleep(delay + 1)
+                    continue
+            message = f"Groq request failed (HTTP {exc.code})."
+            if detail:
+                message += f" {detail[:300]}"
+            raise StudioError(message) from exc
+        except URLError as exc:
+            raise StudioError("Could not connect to Groq. Check the network and retry.") from exc
+        except TimeoutError as exc:
+            raise StudioError("Groq request timed out. Retry the generation.") from exc
+        except json.JSONDecodeError as exc:
+            raise StudioError("Groq returned invalid JSON.") from exc
+
+        if not isinstance(response_data, dict):
+            raise StudioError("Groq returned an unexpected response shape.")
+        choices = response_data.get("choices")
+        message = choices[0].get("message") if isinstance(choices, list) and choices else None
+        content = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(content, str) or not content.strip():
+            raise StudioError("Groq returned an empty generation response.")
+        try:
+            result = json.loads(content)
+        except json.JSONDecodeError as exc:
+            raise StudioError("Groq returned a response that was not valid JSON.") from exc
+        if not isinstance(result, dict):
+            raise StudioError("Groq response must be a JSON object.")
+        return result
+
+
+def normalize_generation_payload(payload: object) -> dict:
+    if not isinstance(payload, dict):
+        raise ValueError("Generation request must be a JSON object.")
+    mode = payload.get("input_mode", "topic")
+    if not isinstance(mode, str) or mode not in {"topic", "script"}:
+        raise ValueError("Choose topic or script input.")
+    source_text = payload.get("source_text", "")
+    if not isinstance(source_text, str):
+        raise ValueError("Enter a topic or script.")
+    source_text = source_text.strip()
+    if not source_text or len(source_text) > MAX_INPUT_CHARS:
+        raise ValueError(f"Enter up to {MAX_INPUT_CHARS:,} characters of source text.")
+    language_code = payload.get("language_code", "")
+    language_name = payload.get("language_name", "")
+    if not isinstance(language_code, str):
+        raise ValueError("Choose a supported language.")
+    if language_code == "custom":
+        if not isinstance(language_name, str) or not language_name.strip():
+            raise ValueError("Enter the language you want to use.")
+        language_name = language_name.strip()[:64]
+    elif language_code in LANGUAGES:
+        language_name = LANGUAGES[language_code]
+    else:
+        raise ValueError("Choose a supported language.")
+    category = payload.get("category", "")
+    if not isinstance(category, str) or category not in CATEGORIES:
+        raise ValueError("Choose a supported story category.")
+    duration = payload.get("duration_seconds")
+    if isinstance(duration, bool) or not isinstance(duration, int) or not 15 <= duration <= 600:
+        raise ValueError("Video duration must be between 15 and 600 seconds.")
+    animation_style = payload.get("animation_style")
+    if not isinstance(animation_style, str) or animation_style not in ANIMATION_STYLES:
+        raise ValueError("Choose Stick-Figure or 3D animation.")
+    tone = payload.get("tone", "engaging")
+    audience = payload.get("audience", "general")
+    if not isinstance(tone, str) or not tone.strip() or len(tone) > 80:
+        raise ValueError("Enter a tone of up to 80 characters.")
+    if not isinstance(audience, str) or not audience.strip() or len(audience) > 80:
+        raise ValueError("Enter an audience of up to 80 characters.")
+    return {
+        "input_mode": mode,
+        "source_text": source_text,
+        "language_code": language_code,
+        "language_name": language_name,
+        "category": category,
+        "duration_seconds": duration,
+        "animation_style": animation_style,
+        "tone": tone.strip(),
+        "audience": audience.strip(),
+    }
+
+
+def _required_text(value: object, label: str, max_length: int = 2000) -> str:
+    if not isinstance(value, str) or not value.strip() or len(value.strip()) > max_length:
+        raise StudioError(f"Generated {label} is missing or too long.")
+    return value.strip()
+
+
+def _normalize_visual_instructions(
+    value: object,
+    scene_number: int,
+    description: str,
+    action: str,
+) -> str:
+    if isinstance(value, str) and value.strip() and len(value.strip()) <= 2000:
+        return value.strip()
+
+    reason = "missing or invalid" if not isinstance(value, str) or not value.strip() else "too long"
+    fallback = f"{description} {action}".strip()
+    if len(fallback) > 2000:
+        fallback = fallback[:1997].rsplit(" ", 1)[0].rstrip(" .,;:") + "..."
+    LOGGER.warning(
+        "Generated scene %d visual instructions were %s; derived them from its description and action.",
+        scene_number,
+        reason,
+    )
+    return fallback
+
+
+def _normalize_camera_direction(value: object, scene_number: int, visual_instructions: str) -> str:
+    if isinstance(value, str) and value.strip() and len(value.strip()) <= 600:
+        return value.strip()
+
+    reason = "missing or invalid" if not isinstance(value, str) or not value.strip() else "too long"
+    fallback = re.split(r"(?<=[.!?。！？])\s*", visual_instructions, maxsplit=1)[0].strip()
+    if len(fallback) > 600:
+        fallback = fallback[:597].rsplit(" ", 1)[0].rstrip(" .,;:") + "..."
+    LOGGER.warning(
+        "Generated scene %d camera direction was %s; derived it from its visual instructions.",
+        scene_number,
+        reason,
+    )
+    return fallback
+
+
+def validate_script(script: object, language_code: str) -> dict:
+    if not isinstance(script, dict):
+        raise StudioError("Generated script must be a JSON object.")
+    title = _required_text(script.get("title"), "script title", 180)
+    returned_language = script.get("language_code")
+    if returned_language != language_code:
+        raise StudioError("Generated script language did not match your selection.")
+    scenes = script.get("scenes")
+    if not isinstance(scenes, list) or not 1 <= len(scenes) <= MAX_SCENES:
+        raise StudioError(f"Generated script must contain 1 to {MAX_SCENES} scenes.")
+
+    clean_scenes = []
+    for index, scene in enumerate(scenes):
+        if not isinstance(scene, dict):
+            raise StudioError(f"Scene {index + 1} is not a valid object.")
+        duration = scene.get("duration_seconds")
+        if isinstance(duration, bool) or not isinstance(duration, (int, float)) or duration <= 0:
+            raise StudioError(f"Scene {index + 1} needs a positive duration.")
+        dialogue = scene.get("dialogue")
+        if not isinstance(dialogue, list):
+            raise StudioError(f"Scene {index + 1} dialogue must be a list.")
+        clean_dialogue = []
+        for line in dialogue:
+            if not isinstance(line, dict):
+                raise StudioError(f"Scene {index + 1} contains invalid dialogue.")
+            clean_dialogue.append(
+                {
+                    "speaker": _required_text(line.get("speaker"), "dialogue speaker", 80),
+                    "text": _required_text(line.get("text"), "dialogue", 2000),
+                    "emotion": _required_text(line.get("emotion", "neutral"), "emotion", 80),
+                }
+            )
+        sound_effects = scene.get("sound_effects", [])
+        characters = scene.get("characters", [])
+        if not isinstance(sound_effects, list):
+            raise StudioError(f"Scene {index + 1} sound effects must be a list.")
+        clean_sound_effects = []
+        for effect in sound_effects:
+            if isinstance(effect, str):
+                clean_sound_effects.append(effect)
+                continue
+            if isinstance(effect, dict):
+                description = next(
+                    (
+                        effect.get(key)
+                        for key in ("description", "sound", "effect", "cue", "name", "text")
+                        if isinstance(effect.get(key), str) and effect[key].strip()
+                    ),
+                    None,
+                )
+                if description:
+                    clean_sound_effects.append(description.strip())
+                    continue
+            raise StudioError(
+                f"Scene {index + 1} contains a sound effect without a text description."
+            )
+        if not isinstance(characters, list) or not all(isinstance(item, str) for item in characters):
+            raise StudioError(f"Scene {index + 1} characters must be a list of names.")
+        clean_description = _required_text(
+            scene.get("description"), f"scene {index + 1} description"
+        )
+        clean_action = _required_text(scene.get("action"), f"scene {index + 1} action")
+        clean_visual_instructions = _normalize_visual_instructions(
+            scene.get("visual_instructions"),
+            index + 1,
+            clean_description,
+            clean_action,
+        )
+        clean_camera = _normalize_camera_direction(
+            scene.get("camera"),
+            index + 1,
+            clean_visual_instructions,
+        )
+        raw_motion_cues = scene.get("motion_cues", [])
+        if not isinstance(raw_motion_cues, list) or len(raw_motion_cues) > 8:
+            raise StudioError(f"Scene {index + 1} motion cues must be a list of at most 8 actions.")
+        clean_motion_cues = []
+        for cue in raw_motion_cues:
+            if not isinstance(cue, dict):
+                raise StudioError(f"Scene {index + 1} contains an invalid motion cue.")
+            character = _required_text(cue.get("character"), "motion cue character", 80)
+            if character.lower() == "all":
+                character = "all"
+            else:
+                matched_character = next(
+                    (item for item in characters if item.casefold() == character.casefold()),
+                    None,
+                )
+                if matched_character is None:
+                    raise StudioError(
+                        f"Scene {index + 1} motion cue character must match a scene character."
+                    )
+                character = matched_character
+            action_name = cue.get("action")
+            if not isinstance(action_name, str) or action_name not in MOTION_ACTIONS:
+                raise StudioError(
+                    f"Scene {index + 1} motion cue action must be a supported movement."
+                )
+            dialogue_index = cue.get("dialogue_index")
+            if dialogue_index is not None and (
+                isinstance(dialogue_index, bool)
+                or not isinstance(dialogue_index, int)
+                or not 0 <= dialogue_index < len(clean_dialogue)
+            ):
+                raise StudioError(
+                    f"Scene {index + 1} motion cue dialogue_index is outside its dialogue."
+                )
+            phase = cue.get("phase", "during")
+            if not isinstance(phase, str) or phase not in {"before", "during", "after"}:
+                raise StudioError(
+                    f"Scene {index + 1} motion cue phase must be before, during, or after."
+                )
+            clean_motion_cues.append(
+                {
+                    "character": character,
+                    "action": action_name,
+                    "dialogue_index": dialogue_index,
+                    "phase": phase,
+                }
+            )
+        raw_environment_elements = scene.get("environment_elements", [])
+        if not isinstance(raw_environment_elements, list) or len(raw_environment_elements) > 8:
+            raise StudioError(
+                f"Scene {index + 1} environment elements must be a list of at most 8 items."
+            )
+        clean_environment_elements = []
+        for element in raw_environment_elements:
+            if not isinstance(element, dict):
+                raise StudioError(f"Scene {index + 1} contains an invalid environment element.")
+            kind = element.get("kind")
+            if not isinstance(kind, str) or kind not in ENVIRONMENT_KINDS:
+                raise StudioError(
+                    f"Scene {index + 1} environment element kind is not supported."
+                )
+            action = element.get("action", "still")
+            if not isinstance(action, str) or action not in ENVIRONMENT_ACTIONS:
+                raise StudioError(
+                    f"Scene {index + 1} environment element action is not supported."
+                )
+            position = element.get("position", "background")
+            if not isinstance(position, str) or position not in ENVIRONMENT_POSITIONS:
+                raise StudioError(
+                    f"Scene {index + 1} environment element position is not supported."
+                )
+            clean_environment_elements.append(
+                {
+                    "kind": kind,
+                    "label": _required_text(element.get("label"), "environment element label", 80),
+                    "action": action,
+                    "position": position,
+                }
+            )
+        clean_scenes.append(
+            {
+                "id": str(scene.get("id") or f"scene_{index + 1}")[:80],
+                "title": _required_text(scene.get("title"), f"scene {index + 1} title", 180),
+                "description": clean_description,
+                "location": _required_text(scene.get("location", "Unspecified"), f"scene {index + 1} location", 240),
+                "characters": characters,
+                "action": clean_action,
+                "dialogue": clean_dialogue,
+                "motion_cues": clean_motion_cues,
+                "environment_elements": clean_environment_elements,
+                "visual_instructions": clean_visual_instructions,
+                "camera": clean_camera,
+                "sound_effects": clean_sound_effects,
+                "music_cue": _required_text(scene.get("music_cue", "None"), f"scene {index + 1} music cue", 400),
+                "duration_seconds": round(float(duration), 2),
+            }
+        )
+    estimated = script.get("estimated_duration_seconds")
+    if isinstance(estimated, bool) or not isinstance(estimated, (int, float)) or estimated <= 0:
+        raise StudioError("Generated script needs a positive estimated duration.")
+    return {
+        "title": title,
+        "language_code": language_code,
+        "estimated_duration_seconds": round(float(estimated), 2),
+        "scenes": clean_scenes,
+    }
+
+
+def _validate_concepts_result(result: object) -> dict:
+    if not isinstance(result, dict):
+        raise StudioError("Groq did not return a valid concept object.")
+    concepts = result.get("concepts")
+    if not isinstance(concepts, list) or len(concepts) != 3:
+        raise StudioError("Groq must return exactly three story concepts.")
+    clean_concepts = []
+    seen_ids = set()
+    for concept in concepts:
+        if not isinstance(concept, dict):
+            raise StudioError("A generated story concept is invalid.")
+        concept_id = _required_text(concept.get("id"), "concept id", 80)
+        if concept_id in seen_ids:
+            raise StudioError("Generated concept identifiers must be unique.")
+        seen_ids.add(concept_id)
+        scores = concept.get("scores")
+        if not isinstance(scores, dict):
+            raise StudioError(f"Concept {concept_id} is missing evaluation scores.")
+        clean_scores = {}
+        for key in SCORE_KEYS:
+            value = scores.get(key)
+            if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 10:
+                raise StudioError(f"Concept {concept_id} has an invalid {key} score.")
+            clean_scores[key] = value
+        duration = concept.get("estimated_duration_seconds")
+        if isinstance(duration, bool) or not isinstance(duration, (int, float)) or duration <= 0:
+            raise StudioError(f"Concept {concept_id} has an invalid duration.")
+        characters = concept.get("characters")
+        if not isinstance(characters, list) or not all(isinstance(item, str) for item in characters):
+            raise StudioError(f"Concept {concept_id} characters must be a list.")
+        clean_concepts.append(
+            {
+                "id": concept_id,
+                "title": _required_text(concept.get("title"), "concept title", 180),
+                "hook": _required_text(concept.get("hook"), "concept hook", 500),
+                "summary": _required_text(concept.get("summary"), "concept summary"),
+                "characters": characters,
+                "conflict": _required_text(concept.get("conflict"), "concept conflict"),
+                "twist": _required_text(concept.get("twist"), "concept twist"),
+                "ending": _required_text(concept.get("ending"), "concept ending"),
+                "estimated_duration_seconds": round(float(duration), 2),
+                "scores": clean_scores,
+                "overall_score": round(sum(clean_scores.values()) / len(SCORE_KEYS), 1),
+                "score_reason": _required_text(concept.get("score_reason"), "concept score explanation"),
+            }
+        )
+    selected_id = result.get("selected_concept_id")
+    if not isinstance(selected_id, str) or selected_id not in seen_ids:
+        raise StudioError("Groq selected a concept that was not returned.")
+    selection_reason = _required_text(result.get("selection_reason"), "selection explanation")
+    return {
+        "concepts": clean_concepts,
+        "selected_concept_id": selected_id,
+        "selection_reason": selection_reason,
+    }
+
+
+def _validate_generation_result(result: object, language_code: str) -> dict:
+    if not isinstance(result, dict):
+        raise StudioError("Groq did not return a valid generation object.")
+    concepts = _validate_concepts_result(result)
+    script = validate_script(result.get("script"), language_code)
+    return {
+        **concepts,
+        "script": script,
+    }
+
+
+def _generate_concepts_and_script(
+    payload: dict,
+    on_progress=None,
+) -> dict:
+    category = payload["category"].replace("_", " ")
+    source_label = "topic or story idea" if payload["input_mode"] == "topic" else "user-provided script"
+    system = (
+        "You are a professional story editor. Generate exactly three genuinely different "
+        "story concepts and score them against every requested criterion. Select the concept "
+        "with the strongest overall fit. Return only one JSON object with concepts, "
+        "selected_concept_id, and selection_reason. Write every human-readable field in the "
+        "requested language. Preserve important details in user-provided scripts and do not "
+        "invent factual claims for news, business, or educational content. Keep concept fields "
+        "very concise so the complete response fits within the output token limit: each hook, "
+        "summary, conflict, twist, ending, and score_reason must be at most 12 words. Use no "
+        "more than three character names per concept. Include every required field."
+    )
+    user = {
+        "input_type": source_label,
+        "input": payload["source_text"],
+        "category": category,
+        "language_code": payload["language_code"],
+        "language_name": payload["language_name"],
+        "duration_seconds": payload["duration_seconds"],
+        "animation_style": payload["animation_style"],
+        "tone": payload["tone"],
+        "target_audience": payload["audience"],
+        "requirements": {
+            "concept_count": 3,
+            "score_scale": "integer 1 to 10",
+            "score_fields": list(SCORE_KEYS),
+            "text_limits": (
+                "Keep hook, summary, conflict, twist, ending, and score_reason to 12 words "
+                "maximum each. Include every required field."
+            ),
+            "output_shape": {
+                "concepts": [
+                    {
+                        "id": "concept_1",
+                        "title": "string",
+                        "hook": "string",
+                        "summary": "string",
+                        "characters": ["name"],
+                        "conflict": "string",
+                        "twist": "string",
+                        "ending": "string",
+                        "estimated_duration_seconds": "number",
+                        "scores": {
+                            score_key: "integer from 1 to 10"
+                            for score_key in SCORE_KEYS
+                        },
+                        "score_reason": "string",
+                    }
+                ],
+                "selected_concept_id": "id from concepts",
+                "selection_reason": "brief explanation based on scores and story fit",
+            },
+        },
+    }
+    concepts = _validate_concepts_result(
+        _post_groq(
+            [
+                {"role": "system", "content": system},
+                {"role": "user", "content": json.dumps(user, ensure_ascii=False)},
+            ],
+            max_tokens=900,
+        )
+    )
+    if on_progress:
+        on_progress("Concepts scored; writing the selected screenplay")
+    script = _generate_selected_script(
+        payload,
+        next(
+            concept
+            for concept in concepts["concepts"]
+            if concept["id"] == concepts["selected_concept_id"]
+        ),
+        on_progress=on_progress,
+    )
+    return {**concepts, "script": script}
+
+
+def _normalize_generated_part_durations(
+    response: object,
+    target_duration: float,
+    expected_scene_count: int,
+) -> object:
+    if not isinstance(response, dict):
+        return response
+    scenes = response.get("scenes")
+    if not isinstance(scenes, list) or not scenes:
+        return response
+    inferred_duration = round(target_duration / expected_scene_count, 2)
+    inferred_any = False
+    for scene in scenes:
+        if not isinstance(scene, dict):
+            continue
+        duration = scene.get("duration_seconds")
+        if duration is None or duration == "":
+            scene["duration_seconds"] = inferred_duration
+            inferred_any = True
+        elif isinstance(duration, str):
+            match = re.fullmatch(
+                r"\s*(\d+(?:\.\d+)?)\s*(?:seconds?|secs?|s)?\s*",
+                duration,
+                re.IGNORECASE,
+            )
+            if match:
+                scene["duration_seconds"] = float(match.group(1))
+    if inferred_any:
+        LOGGER.warning(
+            "Groq omitted a scene duration; using the requested part duration allocation."
+        )
+    if response.get("estimated_duration_seconds") is None:
+        numeric_durations = [
+            scene.get("duration_seconds")
+            for scene in scenes
+            if isinstance(scene, dict)
+            and isinstance(scene.get("duration_seconds"), (int, float))
+            and not isinstance(scene.get("duration_seconds"), bool)
+        ]
+        if len(numeric_durations) == len(scenes):
+            response["estimated_duration_seconds"] = round(sum(numeric_durations), 2)
+    return response
+
+
+def _generate_selected_script(project: dict, concept: dict, on_progress=None) -> dict:
+    system = (
+        "Write one consecutive part of a complete animation screenplay for the selected concept. "
+        "Return only one JSON object with exactly these top-level fields: title, language_code, "
+        "estimated_duration_seconds, scenes. Write every human-readable value in the selected "
+        "language. Preserve the selected concept and user details, continue from prior scenes, "
+        "and do not resolve the story before the final part. Use concise but specific scene "
+        "descriptions and dialogue. Every scene must include a short, concrete visual_instructions "
+        "sentence describing what should appear on screen, and a concise camera direction; "
+        "do not omit either field or make them long. "
+        "Use characters as an array of strings and sound_effects as "
+        "an array of strings. Use dialogue as an array of objects with speaker, text, and emotion."
+    )
+    duration = project["duration_seconds"]
+    scene_count = max(1, (duration + 14) // 15)
+    batch_size = 3
+    batch_count = (scene_count + batch_size - 1) // batch_size
+    scenes = []
+    title = None
+
+    scene_schema = {
+        "id": "string",
+        "title": "string",
+        "description": "string",
+        "location": "string",
+        "characters": ["character name string"],
+        "action": "string",
+        "dialogue": [
+            {
+                "speaker": "character name string",
+                "text": "spoken words string",
+                "emotion": "delivery emotion string",
+            }
+        ],
+        "motion_cues": [
+            {
+                "character": "scene character name or all",
+                "action": "one supported movement label",
+                "dialogue_index": "integer zero-based line index or null",
+                "phase": "before, during, or after the spoken line",
+            }
+        ],
+        "environment_elements": [
+            {
+                "kind": "tree|plant|flower|mountain|water|rock|cloud|animal|building|fence|sun|moon|stars",
+                "label": "short visible name in the selected language",
+                "action": "still|sway|rustle|fly|walk|run|swim|hop|graze",
+                "position": "left|center|right|background",
+            }
+        ],
+        "visual_instructions": "string",
+        "camera": "string",
+        "sound_effects": ["sound cue string; use [] if none"],
+        "music_cue": "string; use None if no music",
+        "duration_seconds": 15,
+    }
+
+    for batch_index in range(batch_count):
+        first_scene = batch_index * batch_size
+        current_count = min(batch_size, scene_count - first_scene)
+        if on_progress:
+            on_progress(f"Writing screenplay part {batch_index + 1} of {batch_count}")
+        user = {
+            "selected_concept": concept,
+            "language_code": project["language_code"],
+            "language_name": project["language_name"],
+            "total_duration_seconds": duration,
+            "animation_style": project["animation_style"],
+            "tone": project["tone"],
+            "audience": project["audience"],
+            "part": {
+                "index": batch_index + 1,
+                "count": batch_count,
+                "scene_numbers": list(range(first_scene + 1, first_scene + current_count + 1)),
+                "scene_count": current_count,
+                "target_duration_seconds": round(duration * current_count / scene_count, 2),
+            },
+            "user_source": project["source_text"] if batch_index == 0 else None,
+            "previous_scenes": [
+                {
+                    "title": scene["title"],
+                    "description": scene["description"],
+                    "characters": scene["characters"],
+                    "action": scene["action"],
+                    "environment_elements": scene.get("environment_elements", []),
+                }
+                for scene in scenes[-4:]
+            ],
+            "scene_timing_guidance": (
+                "Create exactly the requested number of consecutive scenes. Each scene should "
+                "usually last 5 to 15 seconds; their durations should total the part's target. "
+                "Every scene must include a numeric duration_seconds and all fields in the schema. "
+                "Keep visual_instructions to one concise sentence based on the location, description "
+                "and action, and camera to one short framing or movement direction of at most 120 characters. "
+                "Keep other fields concise but useful for production. Add at most three motion_cues "
+                "per scene, only for actions stated or directly implied by its action and visual "
+                "direction. Use these action labels only: celebrate, dance, enter, fight, gesture, "
+                "hug, jump, look, point, reach, react, run, sit, stand, talk, turn, walk, wave. "
+                "Set dialogue_index to the zero-based line that triggers the movement, or null "
+                "when it is independent of dialogue. Use phase before, during, or after. "
+                "Also add up to six environment_elements explicitly derived from the location "
+                "and visual instructions: forests should include suitable trees/plants, and "
+                "animals mentioned in the scene should appear as animal elements with a fitting "
+                "movement. Do not invent wildlife or scenery the screenplay does not support. "
+                "Keep talking characters in characters; use animal elements for visible "
+                "background/non-speaking animals. Use only the environment kind/action/position "
+                "labels listed in the schema."
+            ),
+            "scene_schema": scene_schema,
+            "output_shape": {
+                "title": "string",
+                "language_code": project["language_code"],
+                "estimated_duration_seconds": "number",
+                "scenes": ["scene object matching scene_schema"],
+            },
+        }
+        response = _post_groq(
+            [
+                {"role": "system", "content": system},
+                {"role": "user", "content": json.dumps(user, ensure_ascii=False)},
+            ],
+            max_tokens=900,
+        )
+        response = _normalize_generated_part_durations(
+            response,
+            duration * current_count / scene_count,
+            current_count,
+        )
+        part = validate_script(response, project["language_code"])
+        if len(part["scenes"]) > current_count:
+            raise StudioError(
+                f"Screenplay part {batch_index + 1} returned too many scenes "
+                f"({len(part['scenes'])} instead of {current_count})."
+            )
+        if title is None:
+            title = part["title"]
+
+        part_scenes = part["scenes"]
+        missing_count = current_count - len(part_scenes)
+        if missing_count:
+            missing_start = first_scene + len(part_scenes) + 1
+            missing_numbers = list(range(missing_start, first_scene + current_count + 1))
+            LOGGER.warning(
+                "Screenplay part %d returned %d of %d scenes; requesting the missing scenes once.",
+                batch_index + 1,
+                len(part_scenes),
+                current_count,
+            )
+            follow_up_user = {
+                **user,
+                "part": {
+                    "index": batch_index + 1,
+                    "count": batch_count,
+                    "scene_numbers": missing_numbers,
+                    "scene_count": missing_count,
+                    "target_duration_seconds": round(
+                        duration * missing_count / scene_count,
+                        2,
+                    ),
+                },
+                "user_source": None,
+                "previous_scenes": [
+                    {
+                        "title": scene["title"],
+                        "description": scene["description"],
+                        "characters": scene["characters"],
+                        "action": scene["action"],
+                        "environment_elements": scene.get("environment_elements", []),
+                    }
+                    for scene in (scenes + part_scenes)[-4:]
+                ],
+                "scene_timing_guidance": (
+                    user["scene_timing_guidance"]
+                    + f" The previous response supplied {len(part_scenes)} scenes. "
+                    + f"Generate only the {missing_count} missing scene(s), numbered "
+                    + f"{', '.join(str(number) for number in missing_numbers)}. "
+                    + "Do not repeat or rewrite any previous scene."
+                ),
+            }
+            follow_up_response = _post_groq(
+                [
+                    {"role": "system", "content": system},
+                    {
+                        "role": "user",
+                        "content": json.dumps(follow_up_user, ensure_ascii=False),
+                    },
+                ],
+                max_tokens=600,
+            )
+            follow_up_response = _normalize_generated_part_durations(
+                follow_up_response,
+                duration * missing_count / scene_count,
+                missing_count,
+            )
+            follow_up_part = validate_script(follow_up_response, project["language_code"])
+            if len(follow_up_part["scenes"]) != missing_count:
+                raise StudioError(
+                    f"Screenplay part {batch_index + 1} is incomplete: generated "
+                    f"{len(part_scenes) + len(follow_up_part['scenes'])} of "
+                    f"{current_count} scenes after one follow-up request."
+                )
+            part_scenes.extend(follow_up_part["scenes"])
+
+        for scene in part_scenes:
+            scene["id"] = f"scene_{len(scenes) + 1}"
+            scenes.append(scene)
+
+    return {
+        "title": title,
+        "language_code": project["language_code"],
+        "estimated_duration_seconds": round(
+            sum(scene["duration_seconds"] for scene in scenes), 2
+        ),
+        "scenes": scenes,
+    }
+
+
+def _regenerate_scene(project: dict, scene_index: int, instruction: str) -> dict:
+    scenes = project["script"]["scenes"]
+    if not 0 <= scene_index < len(scenes):
+        raise ValueError("Scene does not exist in this script.")
+    system = (
+        "Rewrite exactly one screenplay scene. Preserve continuity with neighboring scenes, "
+        "the selected story concept, language and animation style. Do not change unrelated "
+        "characters or established facts. Return only one JSON scene with id, title, "
+        "description, location, characters, action, dialogue, motion_cues, environment_elements, "
+        "visual_instructions, camera, sound_effects, music_cue and duration_seconds. Include up "
+        "to three concrete motion_cues with zero-based dialogue_index or null, and up to six "
+        "environment_elements that match the location and are supported by the screenplay. "
+        "Environment kinds: animal, building, cloud, fence, flower, mountain, moon, plant, rock, "
+        "stars, sun, tree, water. Environment actions: fly, graze, hop, run, rustle, still, sway, "
+        "swim, walk. Positions: left, center, right, background. Do not invent wildlife."
+    )
+    user = {
+        "concept": next(
+            concept for concept in project["concepts"]
+            if concept["id"] == project["selected_concept_id"]
+        ),
+        "language_code": project["language_code"],
+        "animation_style": project["animation_style"],
+        "instruction": instruction,
+        "previous_scene": scenes[scene_index - 1] if scene_index > 0 else None,
+        "current_scene": scenes[scene_index],
+        "next_scene": scenes[scene_index + 1] if scene_index + 1 < len(scenes) else None,
+    }
+    response = _post_groq(
+        [
+            {"role": "system", "content": system},
+            {"role": "user", "content": json.dumps(user, ensure_ascii=False)},
+        ],
+        max_tokens=3000,
+    )
+    duration = response.get("duration_seconds")
+    if isinstance(duration, bool) or not isinstance(duration, (int, float)) or duration <= 0:
+        raise StudioError("Regenerated scene needs a positive duration.")
+    scene_script = validate_script(
+        {
+            "title": project["script"]["title"],
+            "language_code": project["language_code"],
+            "estimated_duration_seconds": duration,
+            "scenes": [response],
+        },
+        project["language_code"],
+    )
+    return scene_script["scenes"][0]
+
+
+@contextmanager
+def _connect():
+    connection = sqlite3.connect(DATABASE_PATH, timeout=30)
+    connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA foreign_keys = ON")
+    connection.execute("PRAGMA busy_timeout = 30000")
+    try:
+        yield connection
+        connection.commit()
+    finally:
+        connection.close()
+
+
+def initialize_db() -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    with _connect() as connection:
+        connection.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS projects (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                input_mode TEXT NOT NULL,
+                source_text TEXT NOT NULL,
+                category TEXT NOT NULL,
+                language_code TEXT NOT NULL,
+                language_name TEXT NOT NULL,
+                duration_seconds INTEGER NOT NULL,
+                animation_style TEXT NOT NULL,
+                tone TEXT NOT NULL,
+                audience TEXT NOT NULL,
+                status TEXT NOT NULL,
+                concepts_json TEXT NOT NULL,
+                selected_concept_id TEXT NOT NULL,
+                selection_reason TEXT NOT NULL,
+                script_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS jobs (
+                id TEXT PRIMARY KEY,
+                job_type TEXT NOT NULL,
+                project_id TEXT,
+                status TEXT NOT NULL,
+                message TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                result_json TEXT,
+                error TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY(project_id) REFERENCES projects(id)
+            );
+            CREATE INDEX IF NOT EXISTS jobs_project_id_idx ON jobs(project_id);
+            CREATE INDEX IF NOT EXISTS projects_updated_at_idx ON projects(updated_at DESC);
+            CREATE TABLE IF NOT EXISTS render_jobs (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                status TEXT NOT NULL,
+                message TEXT NOT NULL,
+                output_filename TEXT,
+                error TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY(project_id) REFERENCES projects(id)
+            );
+            CREATE INDEX IF NOT EXISTS render_jobs_project_idx
+                ON render_jobs(project_id, created_at DESC);
+            """
+        )
+        connection.execute(
+            "UPDATE jobs SET status='failed', message='Interrupted by app restart', "
+            "error='The local app restarted before this job completed.', updated_at=? "
+            "WHERE status IN ('queued', 'running')",
+            (_utc_now(),),
+        )
+        connection.execute(
+            "UPDATE render_jobs SET status='failed', message='Interrupted by app restart', "
+            "error='The local app restarted before this render completed.', updated_at=? "
+            "WHERE status IN ('queued', 'running')",
+            (_utc_now(),),
+        )
+
+
+def _project_from_row(row: sqlite3.Row) -> dict:
+    project = dict(row)
+    project["concepts"] = json.loads(project.pop("concepts_json"))
+    project["script"] = json.loads(project.pop("script_json"))
+    return project
+
+
+def get_project(project_id: str) -> dict | None:
+    with _connect() as connection:
+        row = connection.execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
+    return _project_from_row(row) if row else None
+
+
+def _save_project(payload: dict, result: dict, project_id: str | None = None) -> str:
+    project_id = project_id or uuid.uuid4().hex
+    now = _utc_now()
+    title = result["script"]["title"]
+    with _connect() as connection:
+        if project_id:
+            exists = connection.execute("SELECT id FROM projects WHERE id=?", (project_id,)).fetchone()
+        else:
+            exists = None
+        if exists:
+            connection.execute(
+                "UPDATE projects SET title=?, concepts_json=?, selected_concept_id=?, "
+                "selection_reason=?, script_json=?, status='script_ready', updated_at=? WHERE id=?",
+                (
+                    title,
+                    json.dumps(result["concepts"], ensure_ascii=False),
+                    result["selected_concept_id"],
+                    result["selection_reason"],
+                    json.dumps(result["script"], ensure_ascii=False),
+                    now,
+                    project_id,
+                ),
+            )
+        else:
+            connection.execute(
+                "INSERT INTO projects VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    project_id,
+                    title,
+                    payload["input_mode"],
+                    payload["source_text"],
+                    payload["category"],
+                    payload["language_code"],
+                    payload["language_name"],
+                    payload["duration_seconds"],
+                    payload["animation_style"],
+                    payload["tone"],
+                    payload["audience"],
+                    "script_ready",
+                    json.dumps(result["concepts"], ensure_ascii=False),
+                    result["selected_concept_id"],
+                    result["selection_reason"],
+                    json.dumps(result["script"], ensure_ascii=False),
+                    now,
+                    now,
+                ),
+            )
+    return project_id
+
+
+def _update_project_script(project_id: str, script: dict, status: str = "script_ready") -> None:
+    with _connect() as connection:
+        cursor = connection.execute(
+            "UPDATE projects SET title=?, script_json=?, status=?, updated_at=? WHERE id=?",
+            (script["title"], json.dumps(script, ensure_ascii=False), status, _utc_now(), project_id),
+        )
+        if cursor.rowcount != 1:
+            raise ValueError("Project not found.")
+
+
+def _new_job(job_type: str, payload: dict, project_id: str | None = None) -> str:
+    job_id = uuid.uuid4().hex
+    now = _utc_now()
+    with _connect() as connection:
+        connection.execute(
+            "INSERT INTO jobs VALUES (?, ?, ?, 'queued', 'Queued for Groq', ?, NULL, NULL, ?, ?)",
+            (job_id, job_type, project_id, json.dumps(payload, ensure_ascii=False), now, now),
+        )
+    future = EXECUTOR.submit(_run_job, job_id)
+    future.add_done_callback(lambda finished: _record_unexpected_failure(job_id, finished))
+    return job_id
+
+
+def _set_job(job_id: str, status: str, message: str, result: dict | None = None, error: str | None = None) -> None:
+    with _connect() as connection:
+        connection.execute(
+            "UPDATE jobs SET status=?, message=?, result_json=?, error=?, updated_at=? WHERE id=?",
+            (
+                status,
+                message,
+                json.dumps(result, ensure_ascii=False) if result is not None else None,
+                error,
+                _utc_now(),
+                job_id,
+            ),
+        )
+
+
+def _render_record(row: sqlite3.Row) -> dict:
+    record = dict(row)
+    record["video_url"] = (
+        f"/api/renders/{record['id']}/video"
+        if record["status"] == "succeeded"
+        else None
+    )
+    return record
+
+
+def _get_render(render_id: str) -> dict | None:
+    with _connect() as connection:
+        row = connection.execute(
+            "SELECT r.*, p.title AS project_title "
+            "FROM render_jobs r JOIN projects p ON p.id=r.project_id WHERE r.id=?",
+            (render_id,),
+        ).fetchone()
+    return _render_record(row) if row else None
+
+
+def _list_renders(project_id: str | None = None) -> list[dict]:
+    query = (
+        "SELECT r.*, p.title AS project_title "
+        "FROM render_jobs r JOIN projects p ON p.id=r.project_id"
+    )
+    parameters: tuple = ()
+    if project_id:
+        query += " WHERE r.project_id=?"
+        parameters = (project_id,)
+    query += " ORDER BY r.created_at DESC LIMIT 100"
+    with _connect() as connection:
+        rows = connection.execute(query, parameters).fetchall()
+    return [_render_record(row) for row in rows]
+
+
+def _set_render(
+    render_id: str,
+    status: str,
+    message: str,
+    output_filename: str | None = None,
+    error: str | None = None,
+) -> None:
+    with _connect() as connection:
+        connection.execute(
+            "UPDATE render_jobs SET status=?, message=?, "
+            "output_filename=COALESCE(?, output_filename), error=?, updated_at=? WHERE id=?",
+            (status, message, output_filename, error, _utc_now(), render_id),
+        )
+
+
+def _create_render_job(project_id: str) -> str:
+    project = get_project(project_id)
+    if not project:
+        raise ValueError("Project not found.")
+    if project["status"] != "approved":
+        raise ValueError("Approve the current script before rendering its video.")
+    if not project["script"]["scenes"]:
+        raise ValueError("The approved script has no scenes to render.")
+    if not shutil.which("node"):
+        raise StudioError("Node.js is required to render videos. Install Node.js and restart the Studio.")
+    if not (RENDERER_DIR / "node_modules" / "@remotion" / "renderer").is_dir():
+        raise StudioError(
+            "The Remotion renderer is not installed. Run `npm install` in the renderer folder."
+        )
+    with _connect() as connection:
+        active = connection.execute(
+            "SELECT id FROM render_jobs WHERE project_id=? AND status IN ('queued','running')",
+            (project_id,),
+        ).fetchone()
+        if active:
+            raise ValueError("A video render is already running for this project.")
+        render_id = uuid.uuid4().hex
+        now = _utc_now()
+        output_filename = f"story_{render_id}.mp4"
+        connection.execute(
+            "INSERT INTO render_jobs "
+            "(id, project_id, status, message, output_filename, error, created_at, updated_at) "
+            "VALUES (?, ?, 'queued', ?, ?, NULL, ?, ?)",
+            (render_id, project_id, "Queued for code-based rendering", output_filename, now, now),
+        )
+    future = RENDER_EXECUTOR.submit(_run_render, render_id)
+    future.add_done_callback(
+        lambda finished: _record_unexpected_render_failure(render_id, finished)
+    )
+    return render_id
+
+
+def _render_props(project: dict) -> dict:
+    animation_style = project.get("animation_style")
+    if animation_style not in ANIMATION_STYLES:
+        raise ValueError("The project has an unsupported animation style.")
+    script = project.get("script")
+    scenes = script.get("scenes") if isinstance(script, dict) else None
+    if not isinstance(scenes, list) or not scenes:
+        raise ValueError("The project script has no renderable scenes.")
+    return {
+        "title": _required_text(script.get("title"), "script title", 180),
+        "language_name": project.get("language_name") or "English",
+        "animation_style": animation_style,
+        "scenes": scenes,
+    }
+
+
+def _sarvam_settings(language_code: str) -> tuple[str, str, str, str]:
+    configuration = _configuration()
+    api_key = configuration.get("SARVAM_API_KEY", "").strip()
+    if not api_key:
+        raise StudioError(
+            "Sarvam speech is not configured. Add SARVAM_API_KEY to the local .env file."
+        )
+    model = configuration.get("SARVAM_TTS_MODEL", DEFAULT_SARVAM_MODEL).strip()
+    if model not in {"bulbul:v3", "bulbul:v4-flash"}:
+        raise StudioError("SARVAM_TTS_MODEL must be bulbul:v3 or bulbul:v4-flash.")
+    sarvam_language = SARVAM_LANGUAGE_CODES.get(language_code)
+    if language_code == "ml" and model == "bulbul:v3":
+        sarvam_language = "ml-IN"
+    if not sarvam_language:
+        raise StudioError(
+            "Sarvam speech does not support this project's selected language and model."
+        )
+    default_speaker = (
+        SARVAM_DEFAULT_SPEAKERS.get(language_code)
+        if model == "bulbul:v4-flash"
+        else "shubh"
+    )
+    speaker = configuration.get("SARVAM_TTS_SPEAKER", "").strip() or default_speaker
+    if not speaker:
+        raise StudioError(
+            "No default Sarvam speaker is available for this language. "
+            "Set SARVAM_TTS_SPEAKER to a supported voice."
+        )
+    return api_key, model, sarvam_language, speaker
+
+
+def _wav_duration(audio_data: bytes) -> float:
+    try:
+        with wave.open(io.BytesIO(audio_data), "rb") as audio_file:
+            sample_rate = audio_file.getframerate()
+            duration = audio_file.getnframes() / sample_rate
+    except (wave.Error, EOFError, ZeroDivisionError) as exc:
+        raise StudioError("Sarvam returned audio that is not a valid WAV file.") from exc
+    if duration <= 0:
+        raise StudioError("Sarvam returned an empty dialogue audio file.")
+    return duration
+
+
+def _sarvam_dialogue_audio(text: str, language_code: str) -> tuple[bytes, float]:
+    api_key, model, sarvam_language, speaker = _sarvam_settings(language_code)
+    cache_key = hashlib.sha256(
+        "\0".join((model, sarvam_language, speaker, text)).encode("utf-8")
+    ).hexdigest()
+    cache_path = TTS_CACHE_DIR / f"{cache_key}.wav"
+    if cache_path.is_file():
+        audio_data = cache_path.read_bytes()
+        return audio_data, _wav_duration(audio_data)
+
+    payload = json.dumps(
+        {
+            "text": text,
+            "language_code": sarvam_language,
+            "speaker": speaker,
+            "model": model,
+            "output_audio_codec": "wav",
+            "speech_sample_rate": 22050,
+        },
+        ensure_ascii=False,
+    ).encode("utf-8")
+    request = Request(
+        f"{SARVAM_API_ROOT}/text-to-speech",
+        data=payload,
+        headers={
+            "api-subscription-key": api_key,
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": "AI-Video-Creation-Studio/1.0",
+        },
+        method="POST",
+    )
+    try:
+        with urlopen(request, timeout=180) as response:
+            response_data = json.loads(response.read())
+    except HTTPError as exc:
+        try:
+            error_data = json.loads(exc.read())
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            error_data = {}
+        detail = ""
+        if isinstance(error_data, dict):
+            provider_error = error_data.get("error", {})
+            if isinstance(provider_error, dict):
+                detail = str(provider_error.get("message", ""))
+        detail = detail.replace(api_key, "[redacted]")[:300]
+        message = f"Sarvam speech generation failed (HTTP {exc.code})."
+        if detail:
+            message += f" {detail}"
+        raise StudioError(message) from exc
+    except URLError as exc:
+        raise StudioError("Could not connect to Sarvam speech. Check the network and retry.") from exc
+    except TimeoutError as exc:
+        raise StudioError("Sarvam speech generation timed out. Retry the render.") from exc
+    except json.JSONDecodeError as exc:
+        raise StudioError("Sarvam returned an invalid speech response.") from exc
+
+    audios = response_data.get("audios") if isinstance(response_data, dict) else None
+    if not isinstance(audios, list) or not audios or not isinstance(audios[0], str):
+        raise StudioError("Sarvam returned no audio for this dialogue line.")
+    try:
+        audio_data = base64.b64decode(audios[0], validate=True)
+    except (ValueError, TypeError) as exc:
+        raise StudioError("Sarvam returned malformed encoded audio.") from exc
+    duration = _wav_duration(audio_data)
+    TTS_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    temporary_path = cache_path.with_suffix(".tmp")
+    temporary_path.write_bytes(audio_data)
+    temporary_path.replace(cache_path)
+    return audio_data, duration
+
+
+def _scene_narration_text(
+    scene: dict,
+    target_duration: float,
+    words_per_second: float,
+) -> str:
+    candidates = []
+    seen = set()
+    for field in ("description", "action", "visual_instructions"):
+        value = scene.get(field)
+        if not isinstance(value, str):
+            continue
+        for sentence in re.split(r"(?<=[.!?。！？])\s+|\r?\n+", value.strip()):
+            sentence = sentence.strip()
+            normalized = " ".join(sentence.split()).casefold()
+            if sentence and normalized not in seen:
+                seen.add(normalized)
+                candidates.append(sentence)
+    candidates = candidates[:10]
+    if not candidates:
+        raise StudioError("Could not create narration because this scene has no descriptive text.")
+
+    target_words = max(1, round(target_duration * words_per_second))
+    choices = []
+    for count in range(1, len(candidates) + 1):
+        for sentences in itertools.combinations(candidates, count):
+            word_count = sum(len(sentence.split()) for sentence in sentences)
+            choices.append(
+                (
+                    (
+                        abs(word_count - target_words),
+                        word_count > target_words,
+                        count,
+                        word_count,
+                    ),
+                    sentences,
+                )
+            )
+    _, selected = min(choices, key=lambda choice: choice[0])
+    return " ".join(selected)
+
+
+def _prepare_speech_audio(
+    props: dict,
+    project: dict,
+    work_dir: Path,
+    render_id: str,
+) -> Path | None:
+    audio_root = work_dir / "audio"
+    public_audio_dir = RENDERER_DIR / "public" / "studio-audio" / render_id
+    prepared_scenes = []
+    total_dialogue_words = 0
+    total_dialogue_duration = 0.0
+    for scene_index, scene in enumerate(props["scenes"]):
+        prepared_lines = []
+        for line_index, line in enumerate(scene.get("dialogue", [])):
+            audio_data, duration = _sarvam_dialogue_audio(
+                line["text"],
+                project["language_code"],
+            )
+            filename = f"scene_{scene_index + 1}_line_{line_index + 1}.wav"
+            public_audio_dir.mkdir(parents=True, exist_ok=True)
+            audio_root.mkdir(parents=True, exist_ok=True)
+            (audio_root / filename).write_bytes(audio_data)
+            (public_audio_dir / filename).write_bytes(audio_data)
+            prepared_lines.append(
+                {
+                    "scene_index": scene_index,
+                    "dialogue_index": line_index,
+                    "speaker": line["speaker"],
+                    "text": line["text"],
+                    "audio_file": f"studio-audio/{render_id}/{filename}",
+                    "duration_seconds": round(duration, 3),
+                }
+            )
+            total_dialogue_words += len(line["text"].split())
+            total_dialogue_duration += duration
+        prepared_scenes.append(prepared_lines)
+
+    words_per_second = (
+        total_dialogue_words / total_dialogue_duration
+        if total_dialogue_duration > 0
+        else SPEECH_WORDS_PER_SECOND_DEFAULT
+    )
+    words_per_second = min(3.0, max(1.0, words_per_second))
+    audio_cues = []
+    scene_offset = 0.0
+    for scene_index, (scene, prepared_lines) in enumerate(zip(props["scenes"], prepared_scenes)):
+        line_offset = SPEECH_LEAD_IN_SECONDS if prepared_lines else 0.0
+        scene_cues = []
+        for line in prepared_lines:
+            line["start_seconds"] = round(line_offset, 3)
+            scene_cues.append(line)
+            line_offset += line["duration_seconds"] + SPEECH_CUE_GAP_SECONDS
+        speech_end = line_offset - SPEECH_CUE_GAP_SECONDS if prepared_lines else 0.0
+        narration_start = (
+            speech_end + SPEECH_CUE_GAP_SECONDS
+            if prepared_lines
+            else SPEECH_LEAD_IN_SECONDS
+        )
+        original_duration = float(scene["duration_seconds"])
+        narration_target_duration = (
+            original_duration
+            - narration_start
+            - (MAX_SPEECH_SILENCE_SECONDS - SPEECH_LEAD_IN_SECONDS)
+        )
+        if not prepared_lines or narration_target_duration > 0:
+            narration_text = _scene_narration_text(
+                scene,
+                max(0.5, narration_target_duration),
+                words_per_second,
+            )
+            audio_data, narration_duration = _sarvam_dialogue_audio(
+                narration_text,
+                project["language_code"],
+            )
+            filename = f"scene_{scene_index + 1}_narration.wav"
+            audio_root.mkdir(parents=True, exist_ok=True)
+            public_audio_dir.mkdir(parents=True, exist_ok=True)
+            (audio_root / filename).write_bytes(audio_data)
+            (public_audio_dir / filename).write_bytes(audio_data)
+            scene_cues.append(
+                {
+                    "scene_index": scene_index,
+                    "dialogue_index": -1,
+                    "speaker": "",
+                    "text": narration_text,
+                    "audio_file": f"studio-audio/{render_id}/{filename}",
+                    "start_seconds": round(narration_start, 3),
+                    "duration_seconds": round(narration_duration, 3),
+                    "is_narration": True,
+                }
+            )
+            speech_end = narration_start + narration_duration
+            scene["duration_seconds"] = round(
+                speech_end + MAX_SPEECH_SILENCE_SECONDS - SPEECH_LEAD_IN_SECONDS,
+                3,
+            )
+        else:
+            scene["duration_seconds"] = round(
+                max(
+                    speech_end + 0.25,
+                    min(
+                        original_duration,
+                        speech_end + MAX_SPEECH_SILENCE_SECONDS - SPEECH_LEAD_IN_SECONDS,
+                    ),
+                ),
+                3,
+            )
+        audio_cues.extend(scene_cues)
+        scene_offset += scene["duration_seconds"]
+
+    props["audio_cues"] = audio_cues
+    props["estimated_duration_seconds"] = round(scene_offset, 3)
+    return public_audio_dir if audio_cues else None
+
+
+def _run_render(render_id: str) -> None:
+    process = None
+    public_audio_dir = None
+    try:
+        render = _get_render(render_id)
+        if not render:
+            raise ValueError("Render job disappeared before it started.")
+        project = get_project(render["project_id"])
+        if not project:
+            raise ValueError("Project no longer exists.")
+        if project["status"] != "approved":
+            raise ValueError("Approve the script before rendering its video.")
+        props = _render_props(project)
+        RENDER_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+        work_dir = RENDER_WORK_DIR / render_id
+        work_dir.mkdir(parents=True, exist_ok=True)
+        props_path = work_dir / "props.json"
+        output_path = RENDER_OUTPUT_DIR / render["output_filename"]
+        if any(scene.get("dialogue") for scene in props["scenes"]):
+            _set_render(render_id, "running", "Generating dialogue audio and measuring each line")
+            public_audio_dir = RENDERER_DIR / "public" / "studio-audio" / render_id
+        prepared_audio_dir = _prepare_speech_audio(
+            props,
+            project,
+            work_dir,
+            render_id,
+        )
+        if prepared_audio_dir is None:
+            public_audio_dir = None
+        props_path.write_text(json.dumps(props, ensure_ascii=False), encoding="utf-8")
+        node = shutil.which("node")
+        if not node:
+            raise StudioError("Node.js is no longer available to the render worker.")
+
+        _set_render(render_id, "running", "Compiling the code-generated animation")
+        process = subprocess.Popen(
+            [node, str(RENDERER_DIR / "render.mjs"), str(props_path), str(output_path)],
+            cwd=RENDERER_DIR,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+        )
+        output_queue: queue.Queue[str | None] = queue.Queue()
+
+        def capture_output() -> None:
+            if process.stdout is None:
+                output_queue.put(None)
+                return
+            for output_line in process.stdout:
+                output_queue.put(output_line.rstrip())
+            output_queue.put(None)
+
+        reader = threading.Thread(target=capture_output, daemon=True)
+        reader.start()
+        last_output = []
+        last_progress = -1
+        started = time.monotonic()
+        while True:
+            try:
+                output_line = output_queue.get(timeout=1)
+            except queue.Empty:
+                if process.poll() is not None and not reader.is_alive():
+                    break
+                if time.monotonic() - started > RENDER_TIMEOUT_SECONDS:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait()
+                    raise StudioError("Video rendering exceeded the 3-hour time limit.")
+                continue
+            if output_line is None:
+                break
+            if output_line:
+                last_output.append(output_line[:1000])
+                if len(last_output) > 20:
+                    last_output.pop(0)
+            match = re.fullmatch(r"STUDIO_PROGRESS (\d{1,3})", output_line or "")
+            if match:
+                progress = min(100, int(match.group(1)))
+                if progress >= 100:
+                    _set_render(render_id, "running", "Finalizing the MP4 video")
+                elif progress >= last_progress + 5:
+                    _set_render(render_id, "running", f"Rendering video frames: {progress}%")
+                    last_progress = progress
+
+        return_code = process.wait()
+        reader.join(timeout=5)
+        if return_code != 0:
+            detail = "\n".join(last_output[-8:])
+            raise StudioError(
+                "Remotion could not render this project."
+                + (f" Details: {detail}" if detail else " Check the local server log.")
+            )
+        if not output_path.is_file() or output_path.stat().st_size < 1024:
+            raise StudioError("Remotion finished without producing a valid MP4 file.")
+        _set_render(
+            render_id,
+            "succeeded",
+            "Video rendered and ready to preview or download",
+            output_filename=output_path.name,
+        )
+    except (StudioError, ValueError, OSError, sqlite3.Error) as exc:
+        LOGGER.warning("Video render %s failed: %s", render_id, exc)
+        _set_render(render_id, "failed", "Video rendering failed", error=str(exc))
+    finally:
+        if public_audio_dir and public_audio_dir.is_dir():
+            try:
+                shutil.rmtree(public_audio_dir)
+            except OSError:
+                LOGGER.warning("Could not remove temporary speech files for render %s.", render_id)
+
+
+def _record_unexpected_render_failure(render_id: str, future: Future) -> None:
+    error = future.exception()
+    if error is None:
+        return
+    LOGGER.error(
+        "Unexpected error in video render %s.",
+        render_id,
+        exc_info=(type(error), error, error.__traceback__),
+    )
+    _set_render(
+        render_id,
+        "failed",
+        "Unexpected renderer error",
+        error="An unexpected server error stopped this render. Check the local server log.",
+    )
+
+
+def _record_unexpected_failure(job_id: str, future: Future) -> None:
+    error = future.exception()
+    if error is None:
+        return
+    LOGGER.error(
+        "Unexpected error in AI job %s.",
+        job_id,
+        exc_info=(type(error), error, error.__traceback__),
+    )
+    _set_job(
+        job_id,
+        "failed",
+        "Unexpected server error",
+        error="An unexpected server error stopped this job. Check the server log.",
+    )
+
+
+def _run_job(job_id: str) -> None:
+    with _connect() as connection:
+        row = connection.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+    if not row:
+        raise ValueError("AI job disappeared before it started.")
+    job = dict(row)
+    payload = json.loads(job["payload_json"])
+    _set_job(job_id, "running", "Generating structured story content with Groq")
+    try:
+        if job["job_type"] == "generate":
+            normalized = normalize_generation_payload(payload)
+            result = _generate_concepts_and_script(
+                normalized,
+                on_progress=lambda message: _set_job(job_id, "running", message),
+            )
+            project_id = _save_project(normalized, result)
+            _set_job(job_id, "succeeded", "Concepts and script are ready", {"project_id": project_id})
+        elif job["job_type"] == "select_concept":
+            project = get_project(job["project_id"])
+            if not project:
+                raise ValueError("Project no longer exists.")
+            concept = next(
+                (item for item in project["concepts"] if item["id"] == payload["concept_id"]),
+                None,
+            )
+            if not concept:
+                raise ValueError("Selected concept does not exist.")
+            script = _generate_selected_script(
+                project,
+                concept,
+                on_progress=lambda message: _set_job(job_id, "running", message),
+            )
+            result = {
+                "concepts": project["concepts"],
+                "selected_concept_id": concept["id"],
+                "selection_reason": concept["score_reason"],
+                "script": script,
+            }
+            _save_project(project, result, project["id"])
+            _set_job(job_id, "succeeded", "Script generated for the selected concept", {"project_id": project["id"]})
+        elif job["job_type"] == "regenerate_scene":
+            project = get_project(job["project_id"])
+            if not project:
+                raise ValueError("Project no longer exists.")
+            index = payload["scene_index"]
+            scene = _regenerate_scene(project, index, payload["instruction"])
+            script = project["script"]
+            script["scenes"][index] = scene
+            script["estimated_duration_seconds"] = round(
+                sum(item["duration_seconds"] for item in script["scenes"]), 2
+            )
+            _update_project_script(project["id"], script)
+            _set_job(job_id, "succeeded", "Scene regenerated", {"project_id": project["id"]})
+        else:
+            raise ValueError("Unsupported AI job type.")
+    except (StudioError, ValueError, sqlite3.Error) as exc:
+        LOGGER.warning("AI job %s failed: %s", job_id, exc)
+        _set_job(job_id, "failed", "Generation failed", error=str(exc))
+
+
+def _get_job(job_id: str) -> dict | None:
+    with _connect() as connection:
+        row = connection.execute(
+            "SELECT id, job_type, project_id, status, message, result_json, error, created_at, updated_at "
+            "FROM jobs WHERE id=?",
+            (job_id,),
+        ).fetchone()
+    if not row:
+        return None
+    result = dict(row)
+    if result["result_json"]:
+        result["result"] = json.loads(result.pop("result_json"))
+    else:
+        result.pop("result_json")
+    return result
+
+
+def _save_edited_script(project_id: str, payload: object) -> dict:
+    project = get_project(project_id)
+    if not project:
+        raise ValueError("Project not found.")
+    if not isinstance(payload, dict):
+        raise ValueError("Script update must be a JSON object.")
+    script = validate_script(payload.get("script"), project["language_code"])
+    _update_project_script(project_id, script)
+    updated = get_project(project_id)
+    return updated
+
+
+def _dashboard_data() -> dict:
+    with _connect() as connection:
+        totals = connection.execute(
+            "SELECT COUNT(*) AS projects, "
+            "SUM(CASE WHEN status='approved' THEN 1 ELSE 0 END) AS approved "
+            "FROM projects"
+        ).fetchone()
+        active = connection.execute(
+            "SELECT COUNT(*) FROM jobs WHERE status IN ('queued','running')"
+        ).fetchone()[0]
+        rendered = connection.execute(
+            "SELECT COUNT(*) FROM render_jobs WHERE status='succeeded'"
+        ).fetchone()[0]
+        rows = connection.execute(
+            "SELECT id,title,status,category,language_name,duration_seconds,updated_at "
+            "FROM projects ORDER BY updated_at DESC LIMIT 8"
+        ).fetchall()
+    return {
+        "project_count": totals["projects"] or 0,
+        "approved_scripts": totals["approved"] or 0,
+        "active_jobs": active,
+        "rendered_videos": rendered,
+        "recent_projects": [dict(row) for row in rows],
+    }
+
+
+def _read_json_body(handler: BaseHTTPRequestHandler) -> object:
+    try:
+        length = int(handler.headers.get("Content-Length", "0"))
+    except ValueError as exc:
+        raise ValueError("Invalid request body length.") from exc
+    if length <= 0 or length > MAX_BODY_BYTES:
+        raise ValueError("Request body must be between 1 byte and 1 MB.")
+    try:
+        return json.loads(handler.rfile.read(length).decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("Request body must be valid UTF-8 JSON.") from exc
+
+
+class LocalStudioServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+class RequestHandler(BaseHTTPRequestHandler):
+    server: LocalStudioServer
+
+    def log_message(self, fmt: str, *args) -> None:
+        message = re.sub(r"([?&]token=)[^&\s]+", r"\1[redacted]", fmt % args, flags=re.IGNORECASE)
+        LOGGER.info("%s - %s", self.address_string(), message)
+
+    def _json(self, status: int, payload: dict) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _error(self, status: int, message: str) -> None:
+        self._json(status, {"error": message})
+
+    def _authorized(self) -> bool:
+        if secrets.compare_digest(
+            self.headers.get("X-Local-App-Token", ""),
+            self.server.app_token,
+        ):
+            return True
+        self._error(403, "Refresh the app page and try again.")
+        return False
+
+    def _send_render_video(self, render_id: str) -> None:
+        supplied_token = parse_qs(urlsplit(self.path).query).get("token", [""])[0]
+        if not secrets.compare_digest(supplied_token, self.server.app_token):
+            self._error(403, "Refresh the app page and try again.")
+            return
+        render = _get_render(render_id)
+        if not render or render["status"] != "succeeded":
+            self._error(404, "Rendered video not found.")
+            return
+        filename = render.get("output_filename") or ""
+        if not filename or Path(filename).name != filename:
+            self._error(404, "Rendered video not found.")
+            return
+        video_path = RENDER_OUTPUT_DIR / filename
+        try:
+            file_size = video_path.stat().st_size
+        except OSError:
+            self._error(404, "Rendered video file is missing.")
+            return
+        start = 0
+        end = file_size - 1
+        status = 200
+        range_header = self.headers.get("Range")
+        if range_header:
+            match = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header.strip())
+            if not match:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{file_size}")
+                self.end_headers()
+                return
+            start_text, end_text = match.groups()
+            if not start_text and not end_text:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{file_size}")
+                self.end_headers()
+                return
+            if start_text:
+                start = int(start_text)
+                end = min(file_size - 1, int(end_text)) if end_text else file_size - 1
+            else:
+                suffix_size = int(end_text)
+                start = max(0, file_size - suffix_size)
+            if start >= file_size or end < start:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{file_size}")
+                self.end_headers()
+                return
+            status = 206
+        content_length = end - start + 1
+        self.send_response(status)
+        self.send_header("Content-Type", "video/mp4")
+        self.send_header("Content-Length", str(content_length))
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Disposition", f'inline; filename="{filename}"')
+        if status == 206:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
+        self.end_headers()
+        try:
+            with video_path.open("rb") as video_file:
+                video_file.seek(start)
+                remaining = content_length
+                while remaining:
+                    chunk = video_file.read(min(1024 * 1024, remaining))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            LOGGER.info("Video preview client disconnected for render %s.", render_id)
+        except OSError:
+            LOGGER.exception("Could not stream rendered video %s.", render_id)
+
+    def do_GET(self) -> None:
+        path = urlsplit(self.path).path
+        if path == "/favicon.ico":
+            self.send_response(204)
+            self.send_header("Cache-Control", "public, max-age=86400")
+            self.end_headers()
+            return
+        if path == "/":
+            try:
+                page = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+            except OSError:
+                self._error(500, "The Studio page could not be loaded.")
+                return
+            body = page.replace("__APP_TOKEN__", self.server.app_token).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path == "/api/health":
+            configuration = _configuration()
+            self._json(
+                200,
+                {
+                    "ok": True,
+                    "model": _groq_model(),
+                    "groq_configured": bool(configuration.get("GROQ_API_KEY", "").strip()),
+                    "sarvam_configured": bool(configuration.get("SARVAM_API_KEY", "").strip()),
+                    "renderer_configured": bool(
+                        shutil.which("node")
+                        and (RENDERER_DIR / "node_modules" / "@remotion" / "renderer").is_dir()
+                    ),
+                },
+            )
+            return
+        if path == "/api/renders":
+            self._json(200, {"renders": _list_renders()})
+            return
+        segments = [unquote(part) for part in path.strip("/").split("/")]
+        if len(segments) == 4 and segments[:2] == ["api", "projects"] and segments[3] == "renders":
+            if not get_project(segments[2]):
+                self._error(404, "Project not found.")
+                return
+            self._json(200, {"renders": _list_renders(segments[2])})
+            return
+        if len(segments) == 4 and segments[:2] == ["api", "renders"] and segments[3] == "video":
+            self._send_render_video(segments[2])
+            return
+        if len(segments) == 3 and segments[:2] == ["api", "renders"]:
+            render = _get_render(segments[2])
+            if render:
+                self._json(200, render)
+            else:
+                self._error(404, "Render job not found.")
+            return
+        if path == "/api/dashboard":
+            self._json(200, _dashboard_data())
+            return
+        if path == "/api/projects":
+            with _connect() as connection:
+                rows = connection.execute("SELECT * FROM projects ORDER BY updated_at DESC").fetchall()
+            self._json(200, {"projects": [_project_from_row(row) for row in rows]})
+            return
+        if path.startswith("/api/projects/"):
+            project_id = unquote(path.rsplit("/", 1)[-1])
+            project = get_project(project_id)
+            if project:
+                self._json(200, project)
+            else:
+                self._error(404, "Project not found.")
+            return
+        if path.startswith("/api/jobs/"):
+            job = _get_job(unquote(path.rsplit("/", 1)[-1]))
+            if job:
+                self._json(200, job)
+            else:
+                self._error(404, "Generation job not found.")
+            return
+        if path.startswith("/static/"):
+            relative = path.removeprefix("/static/")
+            if relative not in {"app.js", "styles.css"}:
+                self._error(404, "Static file not found.")
+                return
+            file_path = STATIC_DIR / relative
+            try:
+                body = file_path.read_bytes()
+            except OSError:
+                self._error(404, "Static file not found.")
+                return
+            content_type = "text/javascript; charset=utf-8" if relative.endswith(".js") else "text/css; charset=utf-8"
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        self._error(404, "Not found.")
+
+    def do_POST(self) -> None:
+        if not self._authorized():
+            return
+        path = urlsplit(self.path).path
+        try:
+            payload = _read_json_body(self)
+            if path == "/api/generations":
+                normalized = normalize_generation_payload(payload)
+                job_id = _new_job("generate", normalized)
+                self._json(202, {"job_id": job_id})
+                return
+            segments = [unquote(part) for part in path.strip("/").split("/")]
+            if len(segments) == 4 and segments[:2] == ["api", "projects"] and segments[3] == "renders":
+                render_id = _create_render_job(segments[2])
+                self._json(202, {"render_id": render_id})
+                return
+            if len(segments) == 4 and segments[:2] == ["api", "projects"] and segments[3] == "select-concept":
+                if not isinstance(payload, dict) or not isinstance(payload.get("concept_id"), str):
+                    raise ValueError("Choose one of the generated concepts.")
+                project = get_project(segments[2])
+                if not project:
+                    self._error(404, "Project not found.")
+                    return
+                if not any(item["id"] == payload["concept_id"] for item in project["concepts"]):
+                    raise ValueError("Selected concept does not exist.")
+                job_id = _new_job("select_concept", {"concept_id": payload["concept_id"]}, project["id"])
+                self._json(202, {"job_id": job_id})
+                return
+            if len(segments) == 6 and segments[:2] == ["api", "projects"] and segments[3] == "scenes" and segments[5] == "regenerate":
+                project = get_project(segments[2])
+                if not project:
+                    self._error(404, "Project not found.")
+                    return
+                try:
+                    scene_index = int(segments[4])
+                except ValueError as exc:
+                    raise ValueError("Scene number is invalid.") from exc
+                if not isinstance(payload, dict):
+                    raise ValueError("Scene regeneration settings are invalid.")
+                instruction = payload.get("instruction", "")
+                if not isinstance(instruction, str) or len(instruction) > 500:
+                    raise ValueError("Scene instruction must be 500 characters or fewer.")
+                if not 0 <= scene_index < len(project["script"]["scenes"]):
+                    raise ValueError("Scene does not exist.")
+                job_id = _new_job(
+                    "regenerate_scene",
+                    {"scene_index": scene_index, "instruction": instruction.strip() or "Improve this scene while preserving the story and character continuity."},
+                    project["id"],
+                )
+                self._json(202, {"job_id": job_id})
+                return
+            self._error(404, "Not found.")
+        except ValueError as exc:
+            self._error(400, str(exc))
+        except (StudioError, sqlite3.Error) as exc:
+            LOGGER.exception("Studio API request failed.")
+            self._error(500, str(exc))
+
+    def do_PATCH(self) -> None:
+        if not self._authorized():
+            return
+        segments = [unquote(part) for part in urlsplit(self.path).path.strip("/").split("/")]
+        try:
+            payload = _read_json_body(self)
+            if len(segments) != 4 or segments[:2] != ["api", "projects"]:
+                self._error(404, "Not found.")
+                return
+            project_id = segments[2]
+            action = segments[3]
+            project = get_project(project_id)
+            if not project:
+                self._error(404, "Project not found.")
+                return
+            if action == "save":
+                updated = _save_edited_script(project_id, payload)
+                self._json(200, updated)
+                return
+            if action == "approve":
+                if not project["script"]["scenes"]:
+                    raise ValueError("Generate a script before approving it.")
+                with _connect() as connection:
+                    connection.execute(
+                        "UPDATE projects SET status='approved', updated_at=? WHERE id=?",
+                        (_utc_now(), project_id),
+                    )
+                self._json(200, get_project(project_id))
+                return
+            self._error(404, "Not found.")
+        except ValueError as exc:
+            self._error(400, str(exc))
+        except (StudioError, sqlite3.Error) as exc:
+            LOGGER.exception("Studio API update failed.")
+            self._error(500, str(exc))
+
+
+def serve(host: str = "127.0.0.1", port: int = 8766, open_browser: bool = True) -> None:
+    if host not in {"127.0.0.1", "localhost"}:
+        raise ValueError("The Studio must bind to localhost only.")
+    initialize_db()
+    server = LocalStudioServer((host, port), RequestHandler)
+    server.app_token = secrets.token_urlsafe(32)
+    address = f"http://127.0.0.1:{server.server_port}/"
+    LOGGER.info("AI Video Creation Studio is running at %s", address)
+    if open_browser:
+        webbrowser.open(address)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        LOGGER.info("Stopping the AI Video Creation Studio.")
+    finally:
+        server.server_close()
+        EXECUTOR.shutdown(wait=False, cancel_futures=True)
+        RENDER_EXECUTOR.shutdown(wait=False, cancel_futures=True)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Run the local AI Video Creation Studio.")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8766)
+    parser.add_argument("--no-browser", action="store_true")
+    args = parser.parse_args()
+    if not 1024 <= args.port <= 65535:
+        raise ValueError("Port must be between 1024 and 65535.")
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    serve(args.host, args.port, open_browser=not args.no_browser)
+
+
+if __name__ == "__main__":
+    main()
