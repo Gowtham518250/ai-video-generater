@@ -148,6 +148,28 @@ class GenerationValidationTests(unittest.TestCase):
         with self.assertRaisesRegex(studio.StudioError, "language"):
             studio.validate_script(valid_script("te"), "en")
 
+    def test_validates_per_character_sarvam_voice_settings(self):
+        script = valid_script()
+        script["voice_settings"] = {
+            "Mira": {"pace": 1.15, "pitch": -0.1, "loudness": 1.1, "temperature": 0.7}
+        }
+        clean = studio.validate_script(script, "en")
+        self.assertEqual(clean["voice_settings"]["Mira"]["pace"], 1.15)
+        self.assertEqual(clean["voice_settings"]["Mira"]["pitch"], -0.1)
+
+    def test_rejects_out_of_range_voice_settings(self):
+        for key, value in (
+            ("pace", 2.1),
+            ("pitch", -0.6),
+            ("loudness", 0.05),
+            ("temperature", 1.1),
+        ):
+            with self.subTest(key=key):
+                script = valid_script()
+                script["voice_settings"] = {"Mira": {key: value}}
+                with self.assertRaisesRegex(studio.StudioError, "Voice setting"):
+                    studio.validate_script(script, "en")
+
     def test_derives_missing_or_overlong_visual_instructions_from_scene(self):
         for value in (None, "", "too long " * 300):
             script = valid_script()
@@ -365,8 +387,13 @@ class SpeechAudioTests(unittest.TestCase):
                 ),
                 patch.object(studio, "urlopen", return_value=FakeResponse()) as request,
             ):
-                first_audio, duration = studio._sarvam_dialogue_audio("Hello there.", "en")
-                second_audio, cached_duration = studio._sarvam_dialogue_audio("Hello there.", "en")
+                voice_settings = {"pace": 1.2, "pitch": -0.1, "loudness": 1.1, "temperature": 0.7}
+                first_audio, duration = studio._sarvam_dialogue_audio(
+                    "Hello there.", "en", voice_settings=voice_settings
+                )
+                second_audio, cached_duration = studio._sarvam_dialogue_audio(
+                    "Hello there.", "en", voice_settings=voice_settings
+                )
 
         self.assertEqual(first_audio, audio_data)
         self.assertEqual(second_audio, audio_data)
@@ -374,6 +401,11 @@ class SpeechAudioTests(unittest.TestCase):
         self.assertAlmostEqual(cached_duration, 0.75, places=2)
         request.assert_called_once()
         self.assertEqual(request.call_args.args[0].get_header("Api-subscription-key"), "test-key")
+        sent_payload = json.loads(request.call_args.args[0].data.decode("utf-8"))
+        self.assertEqual(sent_payload["pace"], 1.2)
+        self.assertEqual(sent_payload["pitch"], -0.1)
+        self.assertEqual(sent_payload["loudness"], 1.1)
+        self.assertEqual(sent_payload["temperature"], 0.7)
 
     def test_sarvam_configuration_errors_are_explicit(self):
         with patch.object(studio, "_configuration", return_value={}):
