@@ -1,5 +1,8 @@
 import React from "react";
 import { ThreeCanvas } from "@remotion/three";
+import { useLoader } from "@react-three/fiber";
+import { Box3, Vector3 } from "three";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import {
   Audio,
   OffthreadVideo,
@@ -614,7 +617,38 @@ function StickWorld({ scene, sceneIndex, palette, time, duration, audioCues }) {
   );
 }
 
-function Character3D({ name, index, count, time, color, motion, speaking, mouthStrength }) {
+function ImportedCharacter3D({ modelFile, position, rotation }) {
+  const gltf = useLoader(GLTFLoader, staticFile(modelFile));
+  const model = React.useMemo(() => gltf.scene.clone(true), [gltf.scene]);
+  const placement = React.useMemo(() => {
+    const bounds = new Box3().setFromObject(model);
+    const size = bounds.getSize(new Vector3());
+    const center = bounds.getCenter(new Vector3());
+    const scale = size.y > 0.001 ? 2.8 / size.y : 1;
+    return {
+      scale,
+      position: [-center.x * scale, -bounds.min.y * scale, -center.z * scale],
+    };
+  }, [model]);
+
+  return (
+    <group position={position} rotation={rotation}>
+      <primitive object={model} position={placement.position} scale={placement.scale} />
+    </group>
+  );
+}
+
+function Character3D({
+  name,
+  index,
+  count,
+  time,
+  color,
+  motion,
+  speaking,
+  mouthStrength,
+  modelFile,
+}) {
   const normalizedName = String(name || "").toLowerCase();
   const isPanda = /panda|pappu/.test(normalizedName);
   const isTiger = /tiger|seth/.test(normalizedName);
@@ -664,6 +698,18 @@ function Character3D({ name, index, count, time, color, motion, speaking, mouthS
     : action === "fight"
       ? Math.sin(cycle * 1.8) * 0.4
       : 0;
+
+  if (modelFile) {
+    return (
+      <React.Suspense fallback={null}>
+        <ImportedCharacter3D
+          modelFile={modelFile}
+          position={[x + travel, -2.05 + jump, 0]}
+          rotation={[0, 0, bodyTilt]}
+        />
+      </React.Suspense>
+    );
+  }
 
   return (
     <group position={[x + travel, -0.5 + jump, 0]} rotation={[0, 0, bodyTilt]}>
@@ -947,7 +993,7 @@ function EnvironmentDecor3D({ elements, time, palette }) {
   );
 }
 
-function ThreeWorld({ scene, palette, time, duration, audioCues }) {
+function ThreeWorld({ scene, palette, time, duration, audioCues, characterModels = {} }) {
   const characters = (scene.characters || []).slice(0, 3);
   const cast = characters.length ? characters : ["Narrator"];
   const environmentElements = environmentElementsFor(scene);
@@ -984,6 +1030,9 @@ function ThreeWorld({ scene, palette, time, duration, audioCues }) {
           motion={motionForCharacter(motionCues, character, time)}
           speaking={speech?.speaker.toLocaleLowerCase() === character.toLocaleLowerCase()}
           mouthStrength={speech?.speaker.toLocaleLowerCase() === character.toLocaleLowerCase() ? speech.mouth_strength : 0}
+          modelFile={Object.entries(characterModels).find(
+            ([characterName]) => characterName.toLocaleLowerCase() === character.toLocaleLowerCase(),
+          )?.[1]}
         />
       ))}
     </ThreeCanvas>
@@ -1045,7 +1094,7 @@ function Subtitle({ audioCues, time }) {
   );
 }
 
-function StoryScene({ scene, index, sceneCount, animationStyle, title, audioCues }) {
+function StoryScene({ scene, index, sceneCount, animationStyle, title, audioCues, characterModels }) {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const time = frame / fps;
@@ -1149,7 +1198,14 @@ function StoryScene({ scene, index, sceneCount, animationStyle, title, audioCues
             style={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "cover" }}
           />
         ) : animationStyle === "3d" ? (
-          <ThreeWorld scene={scene} palette={palette} time={time} duration={duration} audioCues={audioCues} />
+          <ThreeWorld
+            scene={scene}
+            palette={palette}
+            time={time}
+            duration={duration}
+            audioCues={audioCues}
+            characterModels={characterModels}
+          />
         ) : (
           <StickWorld
             scene={scene}
@@ -1173,6 +1229,7 @@ export function StoryVideo({
   audio_cues = [],
   background_music = null,
   background_music_volume = 0.16,
+  character_models = {},
 }) {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
@@ -1217,6 +1274,7 @@ export function StoryVideo({
           animationStyle={animation_style}
           title={title}
           audioCues={sceneAudioCues}
+          characterModels={character_models}
         />
       </Sequence>
     );
