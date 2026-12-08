@@ -2901,8 +2901,14 @@ def _validate_glb_file(path: Path, expected_size: int) -> dict:
             if not isinstance(primitives, list) or not primitives:
                 raise StudioError("The GLB model contains a mesh without renderable primitives.")
         buffers = document.get("buffers", [])
-        if not isinstance(buffers, list):
-            raise StudioError("The GLB buffers metadata is invalid.")
+        buffer_views = document.get("bufferViews", [])
+        accessors = document.get("accessors", [])
+        if not isinstance(buffers, list) or not buffers:
+            raise StudioError("The GLB model does not contain a binary data buffer.")
+        if not isinstance(buffer_views, list) or not buffer_views:
+            raise StudioError("The GLB model does not contain buffer views.")
+        if not isinstance(accessors, list) or not accessors:
+            raise StudioError("The GLB model does not contain mesh accessors.")
         embedded_buffers = []
         for buffer in buffers:
             if not isinstance(buffer, dict):
@@ -2922,6 +2928,44 @@ def _validate_glb_file(path: Path, expected_size: int) -> dict:
                 raise StudioError("The GLB binary buffer length is invalid.")
             if byte_length <= 0 or byte_length > binary_chunk_lengths[0]:
                 raise StudioError("The GLB binary buffer is incomplete.")
+        for view in buffer_views:
+            if not isinstance(view, dict):
+                raise StudioError("The GLB buffer view metadata is invalid.")
+            buffer_index = view.get("buffer", 0)
+            view_length = view.get("byteLength")
+            if isinstance(buffer_index, bool) or not isinstance(buffer_index, int) or not 0 <= buffer_index < len(buffers):
+                raise StudioError("The GLB buffer view references an unknown buffer.")
+            if isinstance(view_length, bool) or not isinstance(view_length, int) or view_length <= 0:
+                raise StudioError("The GLB buffer view has an invalid byte length.")
+        for accessor in accessors:
+            if not isinstance(accessor, dict):
+                raise StudioError("The GLB accessor metadata is invalid.")
+            view_index = accessor.get("bufferView")
+            if view_index is not None and (
+                isinstance(view_index, bool)
+                or not isinstance(view_index, int)
+                or not 0 <= view_index < len(buffer_views)
+            ):
+                raise StudioError("The GLB accessor references an unknown buffer view.")
+        for mesh in meshes:
+            for primitive in mesh["primitives"]:
+                attributes = primitive.get("attributes")
+                if not isinstance(attributes, dict) or "POSITION" not in attributes:
+                    raise StudioError("Every character mesh needs a POSITION attribute.")
+                for accessor_index in attributes.values():
+                    if (
+                        isinstance(accessor_index, bool)
+                        or not isinstance(accessor_index, int)
+                        or not 0 <= accessor_index < len(accessors)
+                    ):
+                        raise StudioError("The GLB mesh references an unknown attribute accessor.")
+                indices = primitive.get("indices")
+                if indices is not None and (
+                    isinstance(indices, bool)
+                    or not isinstance(indices, int)
+                    or not 0 <= indices < len(accessors)
+                ):
+                    raise StudioError("The GLB mesh references an unknown index accessor.")
         images = document.get("images", [])
         if not isinstance(images, list):
             raise StudioError("The GLB images metadata is invalid.")
