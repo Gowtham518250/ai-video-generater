@@ -4,7 +4,7 @@ A local-first AI video production workspace. It turns a topic or supplied script
 
 The application currently combines:
 - Groq for story concepts, screenplay generation, scene regeneration and reference-frame analysis.
-- Sarvam Bulbul for Telugu and other supported language voices.
+- Sarvam Bulbul for English and supported Indian-language voices (Bengali, Gujarati, Hindi, Kannada, Malayalam, Marathi, Odia, Punjabi, Tamil and Telugu).
 - Procedural 2D stick-figure and stylized 3D scenes.
 - Remotion + Three.js for frame-based video composition.
 - FFmpeg/FFprobe for reference-video analysis and output checks.
