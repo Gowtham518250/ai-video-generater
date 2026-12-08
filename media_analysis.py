@@ -84,6 +84,49 @@ def _sample_frame(ffmpeg: str, path: Path, timestamp: float) -> bytes:
     return result.stdout
 
 
+def select_reference_sample_times(
+    duration_seconds: float,
+    cut_times: list[float],
+    max_samples: int = 12,
+) -> list[float]:
+    """Return representative shot midpoints, capped to control vision cost."""
+    if not isinstance(duration_seconds, (int, float)) or isinstance(duration_seconds, bool) or not math.isfinite(duration_seconds) or duration_seconds <= 0:
+        raise ValueError("Reference video duration must be positive.")
+    if isinstance(max_samples, bool) or not isinstance(max_samples, int) or max_samples < 1:
+        raise ValueError("Maximum reference frame count must be a positive integer.")
+    valid_cuts = sorted({
+        round(float(value), 3)
+        for value in cut_times
+        if isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and 0.05 < value < duration_seconds - 0.05
+    })
+    boundaries = [0.0]
+    for timestamp in valid_cuts:
+        if timestamp - boundaries[-1] > 0.15:
+            boundaries.append(timestamp)
+    boundaries.append(float(duration_seconds))
+    intervals = [
+        (boundaries[index], boundaries[index + 1])
+        for index in range(len(boundaries) - 1)
+        if boundaries[index + 1] - boundaries[index] > 0.04
+    ]
+    if not intervals:
+        return [round(duration_seconds / 2, 3)]
+    if len(intervals) == 1 and max_samples > 1:
+        start, end = intervals[0]
+        fractions = (0.2, 0.5, 0.8)[:max_samples]
+        return sorted({round(start + (end - start) * fraction, 3) for fraction in fractions})
+    if len(intervals) > max_samples:
+        indices = sorted({
+            round(index * (len(intervals) - 1) / max(1, max_samples - 1))
+            for index in range(max_samples)
+        })
+        intervals = [intervals[index] for index in indices]
+    return [round((start + end) / 2, 3) for start, end in intervals]
+
+
 def analyze_reference_video(path: str | Path) -> dict[str, Any]:
     """Probe a local video and collect edit-relevant timing/audio/frame evidence.
 
@@ -195,14 +238,14 @@ def analyze_reference_video(path: str | Path) -> dict[str, Any]:
         if sorted_intervals else duration
     )
 
-    sample_times = sorted({round(duration * fraction, 3) for fraction in (0.08, 0.5, 0.88)})
+    sample_times = select_reference_sample_times(duration, cut_times, max_samples=12)
     frames = []
-    for index, timestamp in enumerate(sample_times[:3]):
+    for index, timestamp in enumerate(sample_times):
         frame_bytes = _sample_frame(ffmpeg, video_path, timestamp)
         import base64
         frames.append({
             "timestamp_seconds": timestamp,
-            "label": f"Representative frame {index + 1} at {timestamp:.1f}s",
+            "label": f"Shot {index + 1} representative frame at {timestamp:.1f}s",
             "data_url": "data:image/jpeg;base64," + base64.b64encode(frame_bytes).decode("ascii"),
         })
 

@@ -179,6 +179,26 @@ def build_editing_plan(
 
     cursor = 0
     planned = []
+    total_scene_seconds = sum(
+        max(0.0, float(scene.get("duration_seconds", 0) or 0))
+        for scene in scenes if isinstance(scene, dict)
+    )
+    profile = reference_profile if isinstance(reference_profile, dict) else {}
+    raw_reference_shots = profile.get("shot_observations", [])
+    reference_shots = sorted(
+        [
+            item for item in raw_reference_shots
+            if isinstance(item, dict)
+            and isinstance(item.get("timestamp_seconds"), (int, float))
+            and not isinstance(item.get("timestamp_seconds"), bool)
+            and math.isfinite(item["timestamp_seconds"])
+        ],
+        key=lambda item: float(item["timestamp_seconds"]),
+    ) if isinstance(raw_reference_shots, list) else []
+    try:
+        reference_duration = float(profile.get("reference_duration_seconds") or 0)
+    except (TypeError, ValueError):
+        reference_duration = 0.0
     for index, scene in enumerate(scenes):
         if not isinstance(scene, dict):
             raise ValueError(f"Scene {index + 1} is invalid.")
@@ -201,7 +221,6 @@ def build_editing_plan(
         transition = _transition(emotion, index, style, transition_preference)
 
         # Reference style is a bounded influence, never an unconditional effect script.
-        profile = reference_profile if isinstance(reference_profile, dict) else {}
         shot_bias = profile.get("shot_bias")
         camera_bias = profile.get("camera_bias")
         transition_bias = profile.get("transition_bias")
@@ -231,6 +250,36 @@ def build_editing_plan(
                     transition = "cut"
                 elif profile.get("pacing") == "slow":
                     transition = "fade"
+        reference_observation = None
+        if reference_shots and total_scene_seconds > 0:
+            scene_midpoint_seconds = cursor / fps + duration / 2
+            progress = min(1.0, max(0.0, scene_midpoint_seconds / total_scene_seconds))
+            reference_target = (
+                progress * reference_duration
+                if reference_duration > 0
+                else progress * max(float(reference_shots[-1]["timestamp_seconds"]), 0.01)
+            )
+            reference_observation = min(
+                reference_shots,
+                key=lambda item: abs(float(item["timestamp_seconds"]) - reference_target),
+            )
+            if shot_preference == "auto" and reference_observation.get("shot_size") in SHOT_TYPES:
+                shot = reference_observation["shot_size"]
+            if camera_preference == "auto":
+                motion_value = reference_observation.get("camera_movement")
+                if motion_value == "handheld":
+                    motion_value = "tracking"
+                if motion_value in CAMERA_MOTIONS:
+                    motion = motion_value
+                    zoom = {
+                        "static": 1.0,
+                        "slow_push_in": 1.08,
+                        "push_in": 1.12,
+                        "pull_out": 1.06,
+                        "pan_left": 1.04,
+                        "pan_right": 1.04,
+                        "tracking": 1.1,
+                    }[motion]
         focus = "object" if shot == "insert" else "environment" if shot == "wide" else "character"
         rationale = {
             "comedic": "Use a reaction-focused close shot to land the comic beat.",
@@ -242,6 +291,15 @@ def build_editing_plan(
         }[emotion]
         if style == "cinematic_documentary" and emotion == "informative":
             rationale = "Use stable documentary framing so facts and visual evidence remain clear."
+        if reference_observation and (
+            reference_observation.get("shot_size") in SHOT_TYPES
+            or reference_observation.get("camera_movement") in CAMERA_MOTIONS
+            or reference_observation.get("camera_movement") == "handheld"
+        ):
+            rationale += (
+                f" Reference shot at {float(reference_observation['timestamp_seconds']):.1f}s "
+                "also informed the automatic framing choice."
+            )
         planned.append({
             "scene_id": str(scene.get("id") or f"scene_{index + 1}"),
             "scene_index": index,
