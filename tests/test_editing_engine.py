@@ -81,7 +81,11 @@ class EditingEngineTests(unittest.TestCase):
             "shot_bias": "balanced",
             "transition_bias": "cut",
         }
-        plan = build_editing_plan(scenes, reference_profile=profile)
+        plan = build_editing_plan(
+            scenes,
+            style="cinematic_story",
+            reference_profile=profile,
+        )
         self.assertEqual(plan["scenes"][0]["camera_motion"], "static")
         self.assertEqual(plan["scenes"][1]["camera_motion"], "tracking")
         self.assertEqual(plan["scenes"][1]["transition_in"], "whip")
