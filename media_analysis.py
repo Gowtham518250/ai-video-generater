@@ -230,6 +230,46 @@ def analyze_reference_video(path: str | Path) -> dict[str, Any]:
     }
 
 
+def probe_media_asset(path: str | Path) -> dict[str, Any]:
+    """Read imported audio/video metadata with FFprobe without loading the media into memory."""
+    media_path = Path(path).resolve()
+    if not media_path.is_file():
+        raise MediaAnalysisError("The imported media file could not be found.")
+    ffprobe = _binary("ffprobe")
+    result = _run(
+        [
+            ffprobe, "-v", "error", "-show_entries",
+            "format=duration:stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate",
+            "-of", "json", str(media_path),
+        ],
+        timeout=30,
+        label="Imported media metadata inspection",
+    )
+    try:
+        data = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        raise MediaAnalysisError("FFprobe returned invalid imported-media metadata.") from exc
+    if not isinstance(data, dict) or not isinstance(data.get("streams", []), list):
+        raise MediaAnalysisError("FFprobe returned an unexpected imported-media response.")
+    streams = data.get("streams", [])
+    video = next((item for item in streams if isinstance(item, dict) and item.get("codec_type") == "video"), None)
+    audio = next((item for item in streams if isinstance(item, dict) and item.get("codec_type") == "audio"), None)
+    duration = _parse_timecode((data.get("format") or {}).get("duration"))
+    if duration is None or duration <= 0:
+        raise MediaAnalysisError("The imported media duration could not be determined.")
+    fps = (_ratio(video.get("avg_frame_rate")) or _ratio(video.get("r_frame_rate"))) if video else None
+    return {
+        "duration_seconds": round(duration, 3),
+        "width": int(video.get("width") or 0) if video else None,
+        "height": int(video.get("height") or 0) if video else None,
+        "fps": round(fps, 3) if fps else None,
+        "has_video": video is not None,
+        "has_audio": audio is not None,
+        "video_codec": video.get("codec_name") if video else None,
+        "audio_codec": audio.get("codec_name") if audio else None,
+    }
+
+
 def inspect_rendered_video(path: str | Path, expected_duration: float | None = None) -> dict[str, Any]:
     """Check final MP4 structure and flag common black/silent-output problems."""
     video_path = Path(path).resolve()

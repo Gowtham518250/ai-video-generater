@@ -34,7 +34,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from urllib.request import Request, urlopen
 
 from editing_engine import build_editing_plan, validate_editing_plan
-from media_analysis import MediaAnalysisError, analyze_reference_video, inspect_rendered_video
+from media_analysis import MediaAnalysisError, analyze_reference_video, inspect_rendered_video, probe_media_asset
 
 
 APP_DIR = Path(__file__).resolve().parent
@@ -793,6 +793,84 @@ def validate_script(script: object, language_code: str) -> dict:
                 r"studio-scene-audio/[a-f0-9]{32}/scene_[1-9][0-9]*_[a-f0-9]{32}\.(?:mp3|wav)", source_audio
             ):
                 raise StudioError(f"Scene {index + 1} has an invalid imported audio asset path.")
+
+        def clean_media_metadata(raw: object, label: str, required_stream: str) -> dict | None:
+            if raw is None:
+                return None
+            if not isinstance(raw, dict):
+                raise StudioError(f"Scene {index + 1} {label} metadata must be an object.")
+            raw_duration = raw.get("duration_seconds")
+            if (isinstance(raw_duration, bool) or not isinstance(raw_duration, (int, float))
+                    or not math.isfinite(raw_duration) or raw_duration <= 0 or raw_duration > 3600):
+                raise StudioError(f"Scene {index + 1} {label} duration metadata is invalid.")
+            has_video, has_audio = raw.get("has_video", False), raw.get("has_audio", False)
+            if not isinstance(has_video, bool) or not isinstance(has_audio, bool):
+                raise StudioError(f"Scene {index + 1} {label} stream metadata is invalid.")
+            if required_stream == "video" and not has_video:
+                raise StudioError(f"Scene {index + 1} imported MP4 does not contain a video stream.")
+            if required_stream == "audio" and not has_audio:
+                raise StudioError(f"Scene {index + 1} imported audio does not contain an audio stream.")
+            width, height, fps_value = raw.get("width"), raw.get("height"), raw.get("fps")
+            if required_stream == "video" and (
+                isinstance(width, bool) or not isinstance(width, int) or width <= 0
+                or isinstance(height, bool) or not isinstance(height, int) or height <= 0
+            ):
+                raise StudioError(f"Scene {index + 1} imported video dimensions are invalid.")
+            if fps_value is not None and (
+                isinstance(fps_value, bool) or not isinstance(fps_value, (int, float))
+                or not math.isfinite(fps_value) or fps_value <= 0 or fps_value > 240
+            ):
+                raise StudioError(f"Scene {index + 1} imported media frame rate is invalid.")
+            return {
+                "duration_seconds": round(float(raw_duration), 3),
+                "width": width if isinstance(width, int) and not isinstance(width, bool) else None,
+                "height": height if isinstance(height, int) and not isinstance(height, bool) else None,
+                "fps": round(float(fps_value), 3) if fps_value is not None else None,
+                "has_video": has_video,
+                "has_audio": has_audio,
+                "video_codec": _required_text(raw.get("video_codec") or "unknown", f"scene {index + 1} video codec", 40),
+                "audio_codec": _required_text(raw.get("audio_codec") or "unknown", f"scene {index + 1} audio codec", 40),
+            }
+
+        source_video_metadata = clean_media_metadata(scene.get("source_video_metadata"), "video", "video")
+        source_audio_metadata = clean_media_metadata(scene.get("source_audio_metadata"), "audio", "audio")
+        video_source_duration = source_video_metadata["duration_seconds"] if source_video and source_video_metadata else float(duration)
+        audio_source_duration = source_audio_metadata["duration_seconds"] if source_audio and source_audio_metadata else float(duration)
+
+        def media_number(key: str, default: float, low: float, high: float, label: str) -> float:
+            value = scene.get(key, default)
+            if (isinstance(value, bool) or not isinstance(value, (int, float))
+                    or not math.isfinite(value) or value < low or value > high):
+                raise StudioError(f"Scene {index + 1} {label} must be between {low} and {high}.")
+            return float(value)
+
+        source_video_trim_in = media_number("source_video_trim_in_seconds", 0.0, 0.0, 3600.0, "video trim-in")
+        source_video_trim_out = media_number("source_video_trim_out_seconds", video_source_duration, 0.0, 3600.0, "video trim-out")
+        source_video_playback_rate = media_number("source_video_playback_rate", 1.0, 0.25, 4.0, "video playback rate")
+        source_video_fit = scene.get("source_video_fit", "cover")
+        if source_video_fit not in {"cover", "contain"}:
+            raise StudioError(f"Scene {index + 1} video fit must be cover or contain.")
+        source_video_audio_enabled = scene.get("source_video_audio_enabled", False)
+        if not isinstance(source_video_audio_enabled, bool):
+            raise StudioError(f"Scene {index + 1} video-audio toggle must be boolean.")
+        source_video_volume = media_number("source_video_volume", 0.8, 0.0, 1.0, "video audio volume")
+        source_video_fade_in = media_number("source_video_audio_fade_in_seconds", 0.15, 0.0, 10.0, "video audio fade-in")
+        source_video_fade_out = media_number("source_video_audio_fade_out_seconds", 0.2, 0.0, 10.0, "video audio fade-out")
+        source_audio_trim_in = media_number("source_audio_trim_in_seconds", 0.0, 0.0, 3600.0, "audio trim-in")
+        source_audio_trim_out = media_number("source_audio_trim_out_seconds", audio_source_duration, 0.0, 3600.0, "audio trim-out")
+        source_audio_playback_rate = media_number("source_audio_playback_rate", 1.0, 0.25, 4.0, "audio playback rate")
+        source_audio_fade_in = media_number("source_audio_fade_in_seconds", 0.05, 0.0, 10.0, "audio fade-in")
+        source_audio_fade_out = media_number("source_audio_fade_out_seconds", 0.12, 0.0, 10.0, "audio fade-out")
+        if source_video:
+            if source_video_trim_out <= source_video_trim_in or source_video_trim_out > video_source_duration + 0.01:
+                raise StudioError(f"Scene {index + 1} video trim range must be inside the imported clip.")
+        elif source_video_metadata is not None:
+            raise StudioError(f"Scene {index + 1} has video metadata but no imported video asset.")
+        if source_audio:
+            if source_audio_trim_out <= source_audio_trim_in or source_audio_trim_out > audio_source_duration + 0.01:
+                raise StudioError(f"Scene {index + 1} audio trim range must be inside the imported audio.")
+        elif source_audio_metadata is not None:
+            raise StudioError(f"Scene {index + 1} has audio metadata but no imported audio asset.")
         source_audio_volume = scene.get("source_audio_volume", 0.7)
         if isinstance(source_audio_volume, bool) or not isinstance(source_audio_volume, (int, float)) or not math.isfinite(source_audio_volume) or not 0 <= source_audio_volume <= 1:
             raise StudioError(f"Scene {index + 1} audio volume must be between 0 and 1.")
@@ -838,8 +916,27 @@ def validate_script(script: object, language_code: str) -> dict:
                 "duration_seconds": round(float(duration), 2),
                 "source_audio_volume": round(float(source_audio_volume), 3),
                 "source_audio_offset_seconds": round(float(source_audio_offset), 3),
-                **({"source_video": source_video} if source_video else {}),
-                **({"source_audio": source_audio} if source_audio else {}),
+                **({
+                    "source_video": source_video,
+                    "source_video_trim_in_seconds": round(source_video_trim_in, 3),
+                    "source_video_trim_out_seconds": round(source_video_trim_out, 3),
+                    "source_video_playback_rate": round(source_video_playback_rate, 3),
+                    "source_video_fit": source_video_fit,
+                    "source_video_audio_enabled": source_video_audio_enabled,
+                    "source_video_volume": round(source_video_volume, 3),
+                    "source_video_audio_fade_in_seconds": round(source_video_fade_in, 3),
+                    "source_video_audio_fade_out_seconds": round(source_video_fade_out, 3),
+                    **({"source_video_metadata": source_video_metadata} if source_video_metadata else {}),
+                } if source_video else {}),
+                **({
+                    "source_audio": source_audio,
+                    "source_audio_trim_in_seconds": round(source_audio_trim_in, 3),
+                    "source_audio_trim_out_seconds": round(source_audio_trim_out, 3),
+                    "source_audio_playback_rate": round(source_audio_playback_rate, 3),
+                    "source_audio_fade_in_seconds": round(source_audio_fade_in, 3),
+                    "source_audio_fade_out_seconds": round(source_audio_fade_out, 3),
+                    **({"source_audio_metadata": source_audio_metadata} if source_audio_metadata else {}),
+                } if source_audio else {}),
             }
         )
     available_characters = {
@@ -2806,8 +2903,24 @@ class RequestHandler(BaseHTTPRequestHandler):
                     remaining -= len(chunk)
             if len(header) < 12 or header[4:8] != b"ftyp":
                 raise ValueError("The uploaded file is not a valid MP4 video.")
+            try:
+                metadata = probe_media_asset(temporary)
+            except MediaAnalysisError as exc:
+                raise StudioError(str(exc)) from exc
+            if not metadata["has_video"]:
+                raise ValueError("The uploaded MP4 does not contain a video stream.")
             temporary.replace(destination)
-            scenes[scene_index]["source_video"] = relative
+            scene = scenes[scene_index]
+            scene["source_video"] = relative
+            scene["source_video_metadata"] = metadata
+            scene["source_video_trim_in_seconds"] = 0.0
+            scene["source_video_trim_out_seconds"] = metadata["duration_seconds"]
+            scene["source_video_playback_rate"] = 1.0
+            scene["source_video_fit"] = "cover"
+            scene["source_video_audio_enabled"] = False
+            scene["source_video_volume"] = 0.8
+            scene["source_video_audio_fade_in_seconds"] = 0.15
+            scene["source_video_audio_fade_out_seconds"] = 0.2
             _update_project_script(project_id, project["script"])
             self._json(200, get_project(project_id))
         except (OSError, ValueError, sqlite3.Error, StudioError) as exc:
@@ -2981,14 +3094,27 @@ class RequestHandler(BaseHTTPRequestHandler):
             )
             if not (is_wav or is_mp3):
                 raise ValueError("The uploaded file is not a supported MP3 or WAV.")
+            try:
+                metadata = probe_media_asset(temporary)
+            except MediaAnalysisError as exc:
+                raise StudioError(str(exc)) from exc
+            if not metadata["has_audio"]:
+                raise ValueError("The uploaded file does not contain an audio stream.")
             extension = "wav" if is_wav else "mp3"
             asset_id = uuid.uuid4().hex
             filename = f"scene_{scene_index + 1}_{asset_id}.{extension}"
             destination = folder / filename
             temporary.replace(destination)
-            scenes[scene_index]["source_audio"] = relative_folder + "/" + filename
-            scenes[scene_index]["source_audio_volume"] = 0.7
-            scenes[scene_index]["source_audio_offset_seconds"] = 0.0
+            scene = scenes[scene_index]
+            scene["source_audio"] = relative_folder + "/" + filename
+            scene["source_audio_metadata"] = metadata
+            scene["source_audio_volume"] = 0.7
+            scene["source_audio_offset_seconds"] = 0.0
+            scene["source_audio_trim_in_seconds"] = 0.0
+            scene["source_audio_trim_out_seconds"] = metadata["duration_seconds"]
+            scene["source_audio_playback_rate"] = 1.0
+            scene["source_audio_fade_in_seconds"] = 0.05
+            scene["source_audio_fade_out_seconds"] = 0.12
             _update_project_script(project_id, project["script"])
             self._json(200, get_project(project_id))
         except (OSError, ValueError, sqlite3.Error, StudioError) as exc:

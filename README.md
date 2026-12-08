@@ -77,7 +77,7 @@ The server intentionally binds to localhost only.
 8. For 3D projects, optionally upload a self-contained GLB once into the shared character library, then assign it to matching characters in any project. Embedded clips with matching names can drive scene movement.
 9. Optionally upload an edited MP4 reference. FFmpeg measures dimensions, duration, frame rate, shot changes, cut pace and audio silence. Groq vision inspects up to three sampled frames and infers a broad reusable editing profile.
 10. Review and reorder scenes in the frame-based scene timeline.
-11. Optionally import a separate MP4 clip into an individual scene.
+11. Optionally import an MP4 clip or MP3/WAV effect into an individual scene. FFprobe records duration, dimensions, frame rate and stream availability; expand **Clip timing, playback and audio mix** to trim source ranges, change playback speed, choose cover/contain framing, enable optional source-video audio, and set fade/volume controls. Imported audio also ducks the music bed while it plays.
 12. Save and approve the screenplay, then render it with Remotion.
 13. Review the automated output QA report and preview/download the MP4.
 
@@ -87,7 +87,7 @@ The deterministic editing planner considers screenplay actions, dialogue emotion
 
 The reference analyzer does **not** recover an original editor's exact keyframes, layers, plugins, font files or project timeline. It estimates broad patterns from media statistics and a small number of sampled images. Use the profile as style guidance, not an exact reconstruction.
 
-The timeline UI supports drag-and-drop and button-based scene reordering, and displays scene-video, dialogue/caption, character-motion, per-scene SFX/ambience and background-music lanes. Each scene also supports motion keyframes in a line-based editor: `Character | action | dialogue index | phase | start seconds | duration seconds | easing | intensity`. Leave both start and duration blank to keep dialogue-linked timing; use explicit times for scene-relative actions. Supported easing is linear, ease-in, ease-out and ease-in-out, with intensity from 0.2 to 2.0. This is procedural character-motion control, not a full pose editor or a non-linear editor with drag trimming and waveform editing.
+The timeline UI supports drag-and-drop and button-based scene reordering, and displays scene-video, imported-MP4, dialogue/caption, character-motion, per-scene SFX/ambience and background-music lanes. Imported video clips have trim-in/trim-out, playback-rate, fit-mode and optional source-audio controls with fades; SFX/ambience clips have their own trim, speed, offset, volume and fade settings. Each scene also supports motion keyframes in a line-based editor: `Character | action | dialogue index | phase | start seconds | duration seconds | easing | intensity`. Leave both start and duration blank to keep dialogue-linked timing; use explicit times for scene-relative actions. Supported easing is linear, ease-in, ease-out and ease-in-out, with intensity from 0.2 to 2.0. This is procedural character-motion control, not a full pose editor or a non-linear editor with drag trimming and waveform editing.
 
 ## Animation and video limitations
 

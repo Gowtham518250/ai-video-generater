@@ -1057,5 +1057,99 @@ class ProjectPersistenceTests(unittest.TestCase):
         self.assertIn("token=[redacted]", logged_text)
 
 
+
+
+class ImportedMediaTimelineValidationTests(unittest.TestCase):
+    def _script_with_video(self):
+        script = valid_script()
+        scene = script["scenes"][0]
+        scene["source_video"] = "studio-clips/" + "a" * 32 + "/scene_1.mp4"
+        scene["source_video_metadata"] = {
+            "duration_seconds": 20.0, "width": 1920, "height": 1080, "fps": 30.0,
+            "has_video": True, "has_audio": True, "video_codec": "h264", "audio_codec": "aac",
+        }
+        scene["source_video_trim_in_seconds"] = 2.0
+        scene["source_video_trim_out_seconds"] = 18.0
+        scene["source_video_playback_rate"] = 1.5
+        scene["source_video_fit"] = "contain"
+        scene["source_video_audio_enabled"] = True
+        scene["source_video_volume"] = 0.6
+        return script
+
+    def test_imported_video_controls_are_normalized(self):
+        scene = studio.validate_script(self._script_with_video(), "en")["scenes"][0]
+        self.assertEqual(scene["source_video_trim_in_seconds"], 2.0)
+        self.assertEqual(scene["source_video_trim_out_seconds"], 18.0)
+        self.assertEqual(scene["source_video_playback_rate"], 1.5)
+        self.assertEqual(scene["source_video_fit"], "contain")
+        self.assertTrue(scene["source_video_audio_enabled"])
+        self.assertEqual(scene["source_video_volume"], 0.6)
+        self.assertEqual(scene["source_video_metadata"]["width"], 1920)
+
+    def test_imported_video_rejects_invalid_controls(self):
+        cases = (
+            ({"source_video_trim_in_seconds": 19.0}, "video trim range"),
+            ({"source_video_trim_out_seconds": 21.0}, "video trim range"),
+            ({"source_video_playback_rate": 0.1}, "video playback rate"),
+            ({"source_video_fit": "stretch"}, "video fit"),
+            ({"source_video_audio_enabled": "yes"}, "video-audio toggle"),
+            ({"source_video_volume": 1.2}, "video audio volume"),
+            ({"source_video_audio_fade_in_seconds": -0.1}, "video audio fade-in"),
+        )
+        for changes, message in cases:
+            with self.subTest(changes=changes):
+                script = self._script_with_video()
+                script["scenes"][0].update(changes)
+                with self.assertRaisesRegex(studio.StudioError, message):
+                    studio.validate_script(script, "en")
+
+    def test_imported_audio_trim_speed_and_fades_are_normalized(self):
+        script = valid_script()
+        scene = script["scenes"][0]
+        scene["source_audio"] = "studio-scene-audio/" + "b" * 32 + "/scene_1_" + "c" * 32 + ".mp3"
+        scene["source_audio_metadata"] = {
+            "duration_seconds": 8.0, "width": None, "height": None, "fps": None,
+            "has_video": False, "has_audio": True, "video_codec": "unknown", "audio_codec": "mp3",
+        }
+        scene["source_audio_trim_in_seconds"] = 1.0
+        scene["source_audio_trim_out_seconds"] = 7.0
+        scene["source_audio_playback_rate"] = 0.8
+        scene["source_audio_fade_in_seconds"] = 0.2
+        scene["source_audio_fade_out_seconds"] = 0.3
+        clean = studio.validate_script(script, "en")["scenes"][0]
+        self.assertEqual(clean["source_audio_trim_in_seconds"], 1.0)
+        self.assertEqual(clean["source_audio_trim_out_seconds"], 7.0)
+        self.assertEqual(clean["source_audio_playback_rate"], 0.8)
+        self.assertEqual(clean["source_audio_fade_in_seconds"], 0.2)
+        scene["source_audio_trim_out_seconds"] = 8.5
+        with self.assertRaisesRegex(studio.StudioError, "audio trim range"):
+            studio.validate_script(script, "en")
+
+
+class ImportedMediaUploadProbeTests(unittest.TestCase):
+    def test_probe_media_asset_reports_streams_and_dimensions(self):
+        from media_analysis import probe_media_asset
+        import media_analysis
+        import subprocess
+        payload = {
+            "format": {"duration": "12.5"},
+            "streams": [
+                {"codec_type": "video", "codec_name": "h264", "width": 1920, "height": 1080, "avg_frame_rate": "30/1"},
+                {"codec_type": "audio", "codec_name": "aac"},
+            ],
+        }
+        with tempfile.NamedTemporaryFile(suffix=".mp4") as media:
+            with (
+                patch.object(media_analysis, "_binary", return_value="ffprobe"),
+                patch.object(media_analysis, "_run", return_value=subprocess.CompletedProcess([], 0, json.dumps(payload), "")),
+            ):
+                metadata = probe_media_asset(media.name)
+        self.assertEqual(metadata["duration_seconds"], 12.5)
+        self.assertEqual(metadata["width"], 1920)
+        self.assertTrue(metadata["has_video"])
+        self.assertTrue(metadata["has_audio"])
+        self.assertEqual(metadata["fps"], 30.0)
+
+
 if __name__ == "__main__":
     unittest.main()

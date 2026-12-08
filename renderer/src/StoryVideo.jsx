@@ -1250,6 +1250,32 @@ function StoryScene({
   const cameraY = transition === "whip"
     ? interpolate(time, [0, Math.min(0.22, duration)], [42, 0], { extrapolateLeft: "clamp", extrapolateRight: "clamp" })
     : 0;
+  const videoTrimIn = Math.max(0, Number(scene.source_video_trim_in_seconds) || 0);
+  const videoTrimOut = Math.max(videoTrimIn + 0.05, Number(scene.source_video_trim_out_seconds ?? scene.source_video_metadata?.duration_seconds ?? duration));
+  const videoPlaybackRate = clamp(Number(scene.source_video_playback_rate) || 1, 0.25, 4);
+  const videoSourceFrames = Math.max(1, Math.round((videoTrimOut - videoTrimIn) * fps));
+  const videoAudioEnabled = Boolean(scene.source_video_audio_enabled && scene.source_video_metadata?.has_audio);
+  const videoAudioFadeIn = Math.max(0, Number(scene.source_video_audio_fade_in_seconds) || 0);
+  const videoAudioFadeOut = Math.max(0, Number(scene.source_video_audio_fade_out_seconds) || 0);
+  const videoAudioFade = Math.min(
+    videoAudioFadeIn > 0 ? clamp(time / videoAudioFadeIn, 0, 1) : 1,
+    videoAudioFadeOut > 0 ? clamp((duration - time) / videoAudioFadeOut, 0, 1) : 1,
+  );
+  const videoAudioVolume = clamp(Number(scene.source_video_volume ?? 0.8), 0, 1) * videoAudioFade;
+  const audioTrimIn = Math.max(0, Number(scene.source_audio_trim_in_seconds) || 0);
+  const audioTrimOut = Math.max(audioTrimIn + 0.05, Number(scene.source_audio_trim_out_seconds ?? scene.source_audio_metadata?.duration_seconds ?? duration));
+  const audioPlaybackRate = clamp(Number(scene.source_audio_playback_rate) || 1, 0.25, 4);
+  const audioSourceFrames = Math.max(1, Math.round((audioTrimOut - audioTrimIn) * fps));
+  const audioOffset = Math.max(0, Number(scene.source_audio_offset_seconds) || 0);
+  const audioDuration = (audioTrimOut - audioTrimIn) / audioPlaybackRate;
+  const audioFadeIn = Math.max(0, Number(scene.source_audio_fade_in_seconds) || 0);
+  const audioFadeOut = Math.max(0, Number(scene.source_audio_fade_out_seconds) || 0);
+  const audioElapsed = time - audioOffset;
+  const audioFade = Math.min(
+    audioFadeIn > 0 ? clamp(audioElapsed / audioFadeIn, 0, 1) : 1,
+    audioFadeOut > 0 ? clamp((audioDuration - audioElapsed) / audioFadeOut, 0, 1) : 1,
+  );
+  const importedAudioVolume = clamp(Number(scene.source_audio_volume ?? 0.7), 0, 1) * audioFade;
 
   return (
     <AbsoluteFill
@@ -1269,10 +1295,13 @@ function StoryScene({
         </Sequence>
       ))}
       {scene.source_audio ? (
-        <Sequence from={Math.round(Math.max(0, Number(scene.source_audio_offset_seconds) || 0) * fps)}>
+        <Sequence from={Math.round(audioOffset * fps)}>
           <Audio
             src={staticFile(scene.source_audio)}
-            volume={Math.min(1, Math.max(0, Number(scene.source_audio_volume ?? 0.7)))}
+            trimBefore={Math.round(audioTrimIn * fps)}
+            durationInFrames={audioSourceFrames}
+            playbackRate={audioPlaybackRate}
+            volume={importedAudioVolume}
           />
         </Sequence>
       ) : null}
@@ -1316,12 +1345,25 @@ function StoryScene({
         }}
       >
         {scene.source_video ? (
-          <OffthreadVideo
-            src={staticFile(scene.source_video)}
-            muted
+          <Sequence
+            durationInFrames={videoSourceFrames}
+            trimBefore={Math.round(videoTrimIn * fps)}
+            playbackRate={videoPlaybackRate}
             loop
-            style={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "cover" }}
-          />
+          >
+            <OffthreadVideo
+              src={staticFile(scene.source_video)}
+              muted={!videoAudioEnabled}
+              volume={videoAudioVolume}
+              style={{
+                position: "absolute",
+                inset: 0,
+                width: "100%",
+                height: "100%",
+                objectFit: scene.source_video_fit || "cover",
+              }}
+            />
+          </Sequence>
         ) : animationStyle === "3d" ? (
           <ThreeWorld
             scene={scene}
@@ -1382,6 +1424,23 @@ export function StoryVideo({
     } else if (time >= cueEnd && time < cueEnd + fadeOut) {
       const progress = (time - cueEnd) / fadeOut;
       duckFactor = Math.min(duckFactor, 0.34 + progress * 0.66);
+    }
+  }
+  // Duck the background bed under imported SFX and enabled MP4 source audio too.
+  for (const [index, scene] of scenes.entries()) {
+    const sceneStart = sceneOffsets[index] || 0;
+    const sceneEnd = sceneStart + Math.max(0, Number(scene.duration_seconds) || 0);
+    const audioOffset = Math.max(0, Number(scene.source_audio_offset_seconds) || 0);
+    const trimIn = Math.max(0, Number(scene.source_audio_trim_in_seconds) || 0);
+    const trimOut = Number(scene.source_audio_trim_out_seconds ?? scene.source_audio_metadata?.duration_seconds ?? 0);
+    const rate = clamp(Number(scene.source_audio_playback_rate) || 1, 0.25, 4);
+    const audioEnd = sceneStart + audioOffset + Math.max(0, trimOut - trimIn) / rate;
+    const hasVideoAudio = Boolean(scene.source_video && scene.source_video_audio_enabled && scene.source_video_metadata?.has_audio);
+    if (scene.source_audio && time >= sceneStart + audioOffset && time < audioEnd) {
+      duckFactor = Math.min(duckFactor, 0.42);
+    }
+    if (hasVideoAudio && time >= sceneStart && time < sceneEnd) {
+      duckFactor = Math.min(duckFactor, 0.42);
     }
   }
   const effectiveMusicVolume = baseMusicVolume * duckFactor;

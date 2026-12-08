@@ -350,6 +350,26 @@
       field("Music cue", scene.music_cue, { key: "music_cue", maxLength: 400 }),
     );
     card.append(sceneGrid);
+    const mediaSettings = node("details", "scene-media-settings");
+    mediaSettings.append(node("summary", "", "Clip timing, playback and audio mix"));
+    const mediaGrid = node("div", "scene-field-grid scene-media-grid");
+    mediaGrid.append(
+      field("Video trim in (seconds)", scene.source_video_trim_in_seconds ?? 0, { key: "source_video_trim_in_seconds", type: "number", min: 0, step: 0.05 }),
+      field("Video trim out (seconds)", scene.source_video_trim_out_seconds ?? scene.source_video_metadata?.duration_seconds ?? scene.duration_seconds, { key: "source_video_trim_out_seconds", type: "number", min: 0, step: 0.05 }),
+      field("Video playback speed", scene.source_video_playback_rate ?? 1, { key: "source_video_playback_rate", type: "number", min: 0.25, step: 0.05 }),
+      field("Video sizing", scene.source_video_fit ?? "cover", { key: "source_video_fit", options: ["cover", "contain"] }),
+      field("Use imported video audio", scene.source_video_audio_enabled ? "on" : "off", { key: "source_video_audio_enabled", options: ["off", "on"] }),
+      field("Video audio volume (0–1)", scene.source_video_volume ?? 0.8, { key: "source_video_volume", type: "number", min: 0, step: 0.05 }),
+      field("Video audio fade-in (seconds)", scene.source_video_audio_fade_in_seconds ?? 0.15, { key: "source_video_audio_fade_in_seconds", type: "number", min: 0, step: 0.05 }),
+      field("Video audio fade-out (seconds)", scene.source_video_audio_fade_out_seconds ?? 0.2, { key: "source_video_audio_fade_out_seconds", type: "number", min: 0, step: 0.05 }),
+      field("SFX trim in (seconds)", scene.source_audio_trim_in_seconds ?? 0, { key: "source_audio_trim_in_seconds", type: "number", min: 0, step: 0.05 }),
+      field("SFX trim out (seconds)", scene.source_audio_trim_out_seconds ?? scene.source_audio_metadata?.duration_seconds ?? scene.duration_seconds, { key: "source_audio_trim_out_seconds", type: "number", min: 0, step: 0.05 }),
+      field("SFX playback speed", scene.source_audio_playback_rate ?? 1, { key: "source_audio_playback_rate", type: "number", min: 0.25, step: 0.05 }),
+      field("SFX fade-in (seconds)", scene.source_audio_fade_in_seconds ?? 0.05, { key: "source_audio_fade_in_seconds", type: "number", min: 0, step: 0.05 }),
+      field("SFX fade-out (seconds)", scene.source_audio_fade_out_seconds ?? 0.12, { key: "source_audio_fade_out_seconds", type: "number", min: 0, step: 0.05 }),
+    );
+    mediaSettings.append(mediaGrid);
+    card.append(mediaSettings);
     card.append(node(
       "p",
       "field-hint",
@@ -369,7 +389,9 @@
     const clipStatus = node(
       "span",
       "field-hint",
-      scene.source_video ? "Imported MP4 attached; it will be used as this scene's visual layer." : "Optional: attach an MP4 generated with Google Flow or another video tool.",
+      scene.source_video
+        ? `Imported MP4 · ${formatDuration(scene.source_video_metadata?.duration_seconds || scene.duration_seconds)} · ${scene.source_video_metadata?.width || "?"}×${scene.source_video_metadata?.height || "?"} · ${scene.source_video_metadata?.fps || "?"} FPS`
+        : "Optional: attach an MP4 generated with Google Flow or another video tool.",
     );
     const clipLabel = node("label", "button button-secondary small-button", "Import scene MP4");
     const clipInput = node("input");
@@ -384,7 +406,9 @@
     const audioStatus = node(
       "span",
       "field-hint",
-      scene.source_audio ? "Scene sound/ambience is attached." : "Optional: attach an MP3/WAV sound effect or ambience clip.",
+      scene.source_audio
+        ? `Scene audio · ${formatDuration(scene.source_audio_metadata?.duration_seconds || scene.duration_seconds)} · ${scene.source_audio_metadata?.audio_codec || "media"}`
+        : "Optional: attach an MP3/WAV sound effect or ambience clip.",
     );
     const audioLabel = node("label", "button button-secondary small-button", "Import scene audio");
     const audioInput = node("input");
@@ -425,6 +449,9 @@
         dialogue: ($('[data-field="dialogue"]', card)?.value || "").trim(),
         motion_cues: motionCues,
         source_audio: original?.source_audio || null,
+        source_video: original?.source_video || null,
+        source_video_trim_in_seconds: original?.source_video_trim_in_seconds ?? 0,
+        source_video_trim_out_seconds: original?.source_video_trim_out_seconds ?? null,
       };
     });
   }
@@ -449,6 +476,7 @@
         return value;
       } },
       { id: "motion", label: "CHARACTER MOTION", active: (scene) => Array.isArray(scene.motion_cues) && scene.motion_cues.length > 0 },
+      { id: "source", label: "IMPORTED MP4", active: (scene) => Boolean(scene.source_video) },
       { id: "sfx", label: "SFX / AMBIENCE", active: (scene) => Boolean(scene.source_audio) },
     ];
     for (const track of tracks) {
@@ -466,7 +494,9 @@
               ? active ? "Speech" : "—"
               : track.id === "motion"
                 ? active ? `${scene.motion_cues.length} cues · ${scene.motion_cues.slice(0, 2).map((cue) => cue.action).join("/")}` : "—"
-                : active ? "SFX" : "—",
+                : track.id === "source"
+                  ? active ? "MP4 clip" : "—"
+                  : active ? "SFX" : "—",
         );
         segment.type = "button";
         segment.dataset.timelineSceneId = scene.id;
@@ -1268,6 +1298,19 @@
       scene.duration_seconds = Number(values.duration_seconds);
       scene.source_audio_offset_seconds = Number(values.source_audio_offset_seconds || 0);
       scene.source_audio_volume = Number(values.source_audio_volume ?? 0.7);
+      scene.source_video_trim_in_seconds = Number(values.source_video_trim_in_seconds || 0);
+      scene.source_video_trim_out_seconds = Number(values.source_video_trim_out_seconds || scene.source_video_metadata?.duration_seconds || scene.duration_seconds);
+      scene.source_video_playback_rate = Number(values.source_video_playback_rate || 1);
+      scene.source_video_fit = values.source_video_fit || "cover";
+      scene.source_video_audio_enabled = values.source_video_audio_enabled === "on";
+      scene.source_video_volume = Number(values.source_video_volume ?? 0.8);
+      scene.source_video_audio_fade_in_seconds = Number(values.source_video_audio_fade_in_seconds ?? 0.15);
+      scene.source_video_audio_fade_out_seconds = Number(values.source_video_audio_fade_out_seconds ?? 0.2);
+      scene.source_audio_trim_in_seconds = Number(values.source_audio_trim_in_seconds || 0);
+      scene.source_audio_trim_out_seconds = Number(values.source_audio_trim_out_seconds || scene.source_audio_metadata?.duration_seconds || scene.duration_seconds);
+      scene.source_audio_playback_rate = Number(values.source_audio_playback_rate || 1);
+      scene.source_audio_fade_in_seconds = Number(values.source_audio_fade_in_seconds ?? 0.05);
+      scene.source_audio_fade_out_seconds = Number(values.source_audio_fade_out_seconds ?? 0.12);
       scene.description = values.description.trim();
       scene.action = values.action.trim();
       scene.dialogue = parseDialogue(values.dialogue, scene.dialogue);
@@ -1309,6 +1352,39 @@
       }
       if (!Number.isFinite(scene.source_audio_volume) || scene.source_audio_volume < 0 || scene.source_audio_volume > 1) {
         throw new Error(`Scene ${index + 1} audio volume must be between 0 and 1.`);
+      }
+      const mediaRanges = [
+        ["video trim", scene.source_video_trim_in_seconds, scene.source_video_trim_out_seconds, scene.source_video_metadata?.duration_seconds, Boolean(scene.source_video)],
+        ["SFX trim", scene.source_audio_trim_in_seconds, scene.source_audio_trim_out_seconds, scene.source_audio_metadata?.duration_seconds, Boolean(scene.source_audio)],
+      ];
+      for (const [label, start, end, sourceDuration, attached] of mediaRanges) {
+        if (attached && (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start)) {
+          throw new Error(`Scene ${index + 1} ${label} range is invalid.`);
+        }
+        if (attached && sourceDuration && end > sourceDuration + 0.01) {
+          throw new Error(`Scene ${index + 1} ${label} exceeds the imported file duration.`);
+        }
+      }
+      for (const [label, rate] of [["video", scene.source_video_playback_rate], ["SFX", scene.source_audio_playback_rate]]) {
+        if (!Number.isFinite(rate) || rate < 0.25 || rate > 4) {
+          throw new Error(`Scene ${index + 1} ${label} playback speed must be 0.25–4.0.`);
+        }
+      }
+      if (!Number.isFinite(scene.source_video_volume) || scene.source_video_volume < 0 || scene.source_video_volume > 1) {
+        throw new Error(`Scene ${index + 1} video audio volume must be 0–1.`);
+      }
+      if (!["cover", "contain"].includes(scene.source_video_fit)) {
+        throw new Error(`Scene ${index + 1} video sizing must be cover or contain.`);
+      }
+      for (const [label, fade] of [
+        ["video fade-in", scene.source_video_audio_fade_in_seconds],
+        ["video fade-out", scene.source_video_audio_fade_out_seconds],
+        ["SFX fade-in", scene.source_audio_fade_in_seconds],
+        ["SFX fade-out", scene.source_audio_fade_out_seconds],
+      ]) {
+        if (!Number.isFinite(fade) || fade < 0 || fade > 10) {
+          throw new Error(`Scene ${index + 1} ${label} must be between 0 and 10 seconds.`);
+        }
       }
       return scene;
     });

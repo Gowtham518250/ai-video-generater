@@ -565,3 +565,22 @@ button.timeline-segment:hover { border-color: var(--accent); color: var(--text);
   border-color: var(--accent);
   box-shadow: 0 0 0 2px rgba(200,244,119,.08);
 }
+
+
+/* Per-scene imported clip trim and mix controls */
+.scene-media-settings {
+  margin-top: 11px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: rgba(255,255,255,.025);
+  padding: 9px 11px 11px;
+}
+.scene-media-settings > summary {
+  cursor: pointer;
+  color: var(--text-soft);
+  font-size: 10px;
+  font-weight: 750;
+  list-style-position: inside;
+}
+.scene-media-grid { margin-top: 11px; }
+.timeline-source { border-color: rgba(103,193,220,.34); background: rgba(103,193,220,.13); color: var(--text-soft); }
