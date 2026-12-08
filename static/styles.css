@@ -584,3 +584,15 @@ button.timeline-segment:hover { border-color: var(--accent); color: var(--text);
 }
 .scene-media-grid { margin-top: 11px; }
 .timeline-source { border-color: rgba(103,193,220,.34); background: rgba(103,193,220,.13); color: var(--text-soft); }
+
+
+.reference-shot-heading { display: block; margin-top: 12px; }
+.reference-shot-list { display: grid; gap: 7px; margin-top: 8px; }
+.reference-shot-row {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: rgba(255,255,255,.025);
+}
+.reference-shot-row > strong { font-size: 11px; }
+.reference-shot-row > p { margin: 4px 0 0; }

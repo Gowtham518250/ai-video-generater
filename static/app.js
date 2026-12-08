@@ -936,6 +936,23 @@
         node("p", "", `Color: ${profile.color_treatment} · Effect density: ${profile.effect_density} · Confidence: ${Math.round(profile.confidence * 100)}%`),
       );
       for (const observation of (profile.observations || [])) summary.append(node("p", "field-hint", observation));
+      const shotObservations = Array.isArray(profile.shot_observations) ? profile.shot_observations : [];
+      if (shotObservations.length) {
+        const shotList = node("div", "reference-shot-list");
+        shotList.append(node("strong", "reference-shot-heading", "Shot-by-shot visual notes"));
+        for (const shot of shotObservations) {
+          const row = node("div", "reference-shot-row");
+          const timestamp = Number(shot.timestamp_seconds);
+          const shotName = String(shot.shot_size || "unknown").replaceAll("_", " ");
+          const cameraName = String(shot.camera_movement || "unknown").replaceAll("_", " ");
+          row.append(
+            node("strong", "", `${Number.isFinite(timestamp) ? formatDuration(timestamp) : "—"} · ${shotName} · ${cameraName}`),
+            node("p", "field-hint", shot.visual_summary || "No visual note available."),
+          );
+          shotList.append(row);
+        }
+        summary.append(shotList);
+      }
       root.append(summary);
     }
     if (record.status === "queued" || record.status === "running") {
