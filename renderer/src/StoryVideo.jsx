@@ -1174,7 +1174,34 @@ export function StoryVideo({
   background_music = null,
   background_music_volume = 0.16,
 }) {
+  const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
+  const sceneOffsets = [];
+  let sceneTime = 0;
+  for (const scene of scenes) {
+    sceneOffsets.push(sceneTime);
+    sceneTime += Math.max(0.1, Number(scene.duration_seconds) || 0.1);
+  }
+  const time = frame / fps;
+  const baseMusicVolume = Math.min(1, Math.max(0, Number(background_music_volume) || 0));
+  let duckFactor = 1;
+  for (const cue of audio_cues) {
+    const sceneStart = sceneOffsets[cue.scene_index] || 0;
+    const cueStart = sceneStart + Math.max(0, Number(cue.start_seconds) || 0);
+    const cueEnd = cueStart + Math.max(0, Number(cue.duration_seconds) || 0);
+    const fadeIn = 0.12;
+    const fadeOut = 0.22;
+    if (time >= cueStart && time < cueEnd) {
+      duckFactor = Math.min(duckFactor, 0.34);
+    } else if (time >= cueStart - fadeIn && time < cueStart) {
+      const progress = (time - (cueStart - fadeIn)) / fadeIn;
+      duckFactor = Math.min(duckFactor, 1 - progress * 0.66);
+    } else if (time >= cueEnd && time < cueEnd + fadeOut) {
+      const progress = (time - cueEnd) / fadeOut;
+      duckFactor = Math.min(duckFactor, 0.34 + progress * 0.66);
+    }
+  }
+  const effectiveMusicVolume = baseMusicVolume * duckFactor;
   let from = 0;
   const content = scenes.map((scene, index) => {
     const durationInFrames = Math.max(1, Math.ceil(Number(scene.duration_seconds) * fps));
@@ -1201,7 +1228,7 @@ export function StoryVideo({
       {background_music ? (
         <Audio
           src={staticFile(background_music)}
-          volume={Math.min(1, Math.max(0, Number(background_music_volume) || 0))}
+          volume={effectiveMusicVolume}
           loop
         />
       ) : null}
