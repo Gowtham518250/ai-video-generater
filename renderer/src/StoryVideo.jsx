@@ -1095,6 +1095,14 @@ function StoryScene({ scene, index, sceneCount, animationStyle, title, audioCues
           <Audio src={staticFile(cue.audio_file)} />
         </Sequence>
       ))}
+      {scene.source_audio ? (
+        <Sequence from={Math.round(Math.max(0, Number(scene.source_audio_offset_seconds) || 0) * fps)}>
+          <Audio
+            src={staticFile(scene.source_audio)}
+            volume={Math.min(1, Math.max(0, Number(scene.source_audio_volume ?? 0.7)))}
+          />
+        </Sequence>
+      ) : null}
       <div
         style={{
           position: "absolute",
