@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import re
 from typing import Any
 
@@ -136,7 +137,7 @@ def build_editing_plan(
             raise ValueError(f"Scene {index + 1} has an invalid duration.") from exc
         if duration <= 0:
             raise ValueError(f"Scene {index + 1} needs a positive duration.")
-        duration_frames = max(1, round(duration * fps))
+        duration_frames = max(1, math.ceil(duration * fps))
         source = _scene_text(scene)
         emotion = _emotion(scene, source)
         shot = _shot_type(scene, source, emotion)
