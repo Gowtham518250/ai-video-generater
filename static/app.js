@@ -745,6 +745,10 @@
         ? "A background music track is attached to this project."
         : "No background music track attached.";
     }
+    const musicVolume = $("#background-music-volume");
+    const musicVolumeLabel = $("#background-music-volume-label");
+    if (musicVolume) musicVolume.value = String(project.script.background_music_volume ?? 0.16);
+    if (musicVolumeLabel) musicVolumeLabel.textContent = `${Math.round(Number(musicVolume?.value || 0) * 100)}%`;
     refreshProjectRenders(project.id);
   }
 
@@ -1045,6 +1049,7 @@
       if (!script.voice_settings[speaker]) script.voice_settings[speaker] = {};
       script.voice_settings[speaker][input.dataset.voiceSetting] = Number(input.value);
     });
+    script.background_music_volume = Number($("#background-music-volume")?.value ?? 0.16);
     script.estimated_duration_seconds = Number(script.scenes.reduce((sum, scene) => sum + scene.duration_seconds, 0).toFixed(2));
     return script;
   }
@@ -1153,6 +1158,9 @@
       if (!segment) return;
       const card = $(".scene-card", $("#scene-list")).find((item) => item.dataset.sceneId === segment.dataset.timelineSceneId);
       card?.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+    $("#background-music-volume").addEventListener("input", (event) => {
+      $("#background-music-volume-label").textContent = `${Math.round(Number(event.target.value) * 100)}%`;
     });
     $("#upload-background-music").addEventListener("click", async () => {
       try {
