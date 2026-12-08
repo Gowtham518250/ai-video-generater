@@ -179,6 +179,25 @@ class GenerationValidationTests(unittest.TestCase):
         self.assertEqual(result["selected_concept_id"], "concept_2")
         self.assertEqual(result["concepts"][1]["overall_score"], 8)
 
+    def test_validates_structured_scene_editing_directives(self):
+        script = valid_script()
+        script["scenes"][0].update({
+            "editing_intent": "reveal",
+            "emotional_tone": "suspense",
+            "shot_preference": "close_up",
+            "camera_preference": "slow_push_in",
+            "transition_preference": "fade",
+        })
+        clean = studio.validate_script(script, "en")
+        self.assertEqual(clean["scenes"][0]["editing_intent"], "reveal")
+        self.assertEqual(clean["scenes"][0]["camera_preference"], "slow_push_in")
+
+    def test_rejects_unknown_structured_scene_editing_directive(self):
+        script = valid_script()
+        script["scenes"][0]["camera_preference"] = "random_zoom"
+        with self.assertRaisesRegex(studio.StudioError, "camera preference"):
+            studio.validate_script(script, "en")
+
     def test_accepts_valid_character_model_assignment(self):
         script = valid_script()
         model_path = "studio-character-models/" + "a" * 32 + "/" + "b" * 32 + ".glb"
@@ -735,6 +754,9 @@ class ProjectPersistenceTests(unittest.TestCase):
         self.assertEqual(updated["script"]["reference_profile"]["camera_bias"], "slow_push")
         self.assertTrue(updated["script"]["background_music"].endswith(".mp3"))
         self.assertEqual(updated["script"]["background_music_volume"], 0.14)
+        with patch.object(studio, "RENDERER_DIR", Path(self.temporary.name) / "renderer"):
+            render_props = studio._render_props(updated)
+        self.assertEqual(render_props["reference_profile"]["camera_bias"], "slow_push")
 
     def test_render_props_validates_and_returns_background_music(self):
         project_id = self.create_project()
