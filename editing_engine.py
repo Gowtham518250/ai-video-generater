@@ -70,6 +70,8 @@ def _shot_type(scene: dict[str, Any], source: str, emotion: str) -> str:
 
 
 def _camera_motion(emotion: str, source: str, style: str, index: int, shot: str) -> tuple[str, float]:
+    if style == "cinematic_documentary" and emotion == "informative":
+        return "static", 1.0
     if style == "clean_explainer":
         return ("pan_left", 1.04) if shot == "wide" else ("static", 1.0)
     if style == "dynamic_social":
