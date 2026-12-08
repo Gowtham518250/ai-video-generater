@@ -1573,12 +1573,26 @@ def _render_props(project: dict) -> dict:
             if not clip_path.is_relative_to(public_root) or not clip_path.is_file():
                 raise StudioError(f"Imported video for scene {index + 1} is missing. Re-upload it.")
         render_scenes.append(item)
+    background_music = script.get("background_music")
+    background_music_volume = script.get("background_music_volume", 0.16)
+    if isinstance(background_music_volume, bool) or not isinstance(background_music_volume, (int, float)) or not 0 <= background_music_volume <= 1:
+        raise StudioError("Background music volume must be between 0 and 1.")
+    if background_music:
+        if not isinstance(background_music, str) or not re.fullmatch(
+            r"studio-audio-assets/[a-f0-9]{32}/background\\.(?:mp3|wav)", background_music
+        ):
+            raise StudioError("Project background music path is invalid.")
+        music_path = (public_root / background_music).resolve()
+        if not music_path.is_relative_to(public_root) or not music_path.is_file():
+            raise StudioError("Project background music file is missing. Upload it again.")
     return {
         "title": _required_text(script.get("title"), "script title", 180),
         "language_name": project.get("language_name") or "English",
         "animation_style": animation_style,
         "scenes": render_scenes,
         "editing_plan": plan,
+        "background_music": background_music,
+        "background_music_volume": float(background_music_volume),
     }
 
 
@@ -2120,6 +2134,9 @@ def _save_edited_script(project_id: str, payload: object) -> dict:
     if not isinstance(payload, dict):
         raise ValueError("Script update must be a JSON object.")
     script = validate_script(payload.get("script"), project["language_code"])
+    for key in ("reference_profile", "background_music", "background_music_volume"):
+        if key in project["script"]:
+            script[key] = project["script"][key]
     _update_project_script(project_id, script)
     updated = get_project(project_id)
     return updated
@@ -2481,11 +2498,81 @@ class RequestHandler(BaseHTTPRequestHandler):
                 LOGGER.exception("Reference video upload failed for project %s.", project_id)
                 self._error(500, str(exc) if isinstance(exc, StudioError) else "The reference video could not be saved.")
 
+
+    def _upload_background_music(self, project_id: str) -> None:
+        project = get_project(project_id)
+        if not project:
+            self._error(404, "Project not found.")
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            self._error(400, "Invalid audio upload size.")
+            return
+        if length < 12 or length > 40 * 1024 * 1024:
+            self._error(413, "Background music must be between 12 bytes and 40 MB.")
+            return
+        content_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+        if content_type not in {"audio/mpeg", "audio/mp3", "audio/wav", "audio/x-wav", "application/octet-stream"}:
+            self._error(415, "Upload an MP3 or WAV audio file.")
+            return
+        relative_folder = "studio-audio-assets/" + project_id
+        public_root = (RENDERER_DIR / "public").resolve()
+        folder = (public_root / relative_folder).resolve()
+        if not folder.is_relative_to(public_root):
+            self._error(400, "Invalid audio asset destination.")
+            return
+        folder.mkdir(parents=True, exist_ok=True)
+        temporary = folder / (uuid.uuid4().hex + ".upload")
+        remaining = length
+        header = bytearray()
+        try:
+            with temporary.open("wb") as output:
+                while remaining:
+                    chunk = self.rfile.read(min(1024 * 1024, remaining))
+                    if not chunk:
+                        raise ValueError("Audio upload ended before all bytes were received.")
+                    if len(header) < 12:
+                        header.extend(chunk[: 12 - len(header)])
+                    output.write(chunk)
+                    remaining -= len(chunk)
+            is_wav = len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"WAVE"
+            is_mp3 = len(header) >= 3 and (
+                header[:3] == b"ID3" or (header[0] == 0xFF and (header[1] & 0xE0) == 0xE0)
+            )
+            if not (is_wav or is_mp3):
+                raise ValueError("The uploaded file is not a supported MP3 or WAV.")
+            extension = "wav" if is_wav else "mp3"
+            asset_id = uuid.uuid4().hex
+            filename = "background_" + asset_id + "." + extension
+            destination = folder / filename
+            temporary.replace(destination)
+            script = project["script"]
+            script["background_music"] = relative_folder + "/" + filename
+            script["background_music_volume"] = 0.16
+            _update_project_script(project_id, script)
+            self._json(200, get_project(project_id))
+        except (OSError, ValueError, sqlite3.Error, StudioError) as exc:
+            temporary.unlink(missing_ok=True)
+            if isinstance(exc, ValueError):
+                self._error(400, str(exc))
+            else:
+                LOGGER.exception("Background music upload failed for project %s.", project_id)
+                self._error(500, str(exc) if isinstance(exc, StudioError) else "Background music could not be saved.")
+
     def do_POST(self) -> None:
         if not self._authorized():
             return
         path = urlsplit(self.path).path
         try:
+            reference_segments = [unquote(part) for part in path.strip("/").split("/")]
+            if (
+                len(reference_segments) == 4
+                and reference_segments[:2] == ["api", "projects"]
+                and reference_segments[3] == "music"
+            ):
+                self._upload_background_music(reference_segments[2])
+                return
             reference_segments = [unquote(part) for part in path.strip("/").split("/")]
             if (
                 len(reference_segments) == 4
