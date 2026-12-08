@@ -551,6 +551,19 @@ def validate_script(script: object, language_code: str) -> dict:
     raw_voice_profiles = script.get("voice_profiles", {})
     if not isinstance(raw_voice_profiles, dict) or len(raw_voice_profiles) > 30:
         raise StudioError("Voice profiles must be an object with at most 30 characters.")
+    background_music = script.get("background_music")
+    if background_music is not None and (
+        not isinstance(background_music, str)
+        or not re.fullmatch(
+            r"studio-audio-assets/[a-f0-9]{32}/background_[a-f0-9]{32}\\.(?:mp3|wav)",
+            background_music,
+        )
+    ):
+        raise StudioError("Project background music path is invalid.")
+    background_music_volume = script.get("background_music_volume", 0.16)
+    if isinstance(background_music_volume, bool) or not isinstance(background_music_volume, (int, float)) or not math.isfinite(background_music_volume) or not 0 <= background_music_volume <= 1:
+        raise StudioError("Background music volume must be between 0 and 1.")
+
     voice_profiles = {}
     for character_name, speaker_id in raw_voice_profiles.items():
         if not isinstance(character_name, str) or not character_name.strip() or len(character_name.strip()) > 80:
@@ -775,6 +788,8 @@ def validate_script(script: object, language_code: str) -> dict:
         "scenes": clean_scenes,
         "voice_profiles": voice_profiles,
         "voice_settings": voice_settings,
+        "background_music_volume": round(float(background_music_volume), 3),
+        **({"background_music": background_music} if background_music else {}),
     }
 
 
@@ -2310,9 +2325,11 @@ def _save_edited_script(project_id: str, payload: object) -> dict:
     if not isinstance(payload, dict):
         raise ValueError("Script update must be a JSON object.")
     script = validate_script(payload.get("script"), project["language_code"])
-    for key in ("reference_profile", "background_music", "background_music_volume", "voice_settings"):
-        if key in project["script"]:
+    for key in ("reference_profile", "background_music", "voice_settings"):
+        if key not in script and key in project["script"]:
             script[key] = project["script"][key]
+    if "background_music_volume" not in (payload.get("script") or {}):
+        script["background_music_volume"] = project["script"].get("background_music_volume", 0.16)
     _update_project_script(project_id, script)
     updated = get_project(project_id)
     return updated
