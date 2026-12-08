@@ -2692,6 +2692,12 @@ class RequestHandler(BaseHTTPRequestHandler):
                 },
             )
             return
+        if path.startswith("/api/"):
+            tokenized_video = bool(
+                re.fullmatch(r"/api/renders/[a-f0-9]{32}/video", path)
+            )
+            if not tokenized_video and not self._authorized():
+                return
         if path == "/api/renders":
             self._json(200, {"renders": _list_renders()})
             return
