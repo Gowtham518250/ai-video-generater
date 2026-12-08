@@ -90,6 +90,31 @@ class EditingEngineTests(unittest.TestCase):
         self.assertEqual(plan["scenes"][1]["camera_motion"], "tracking")
         self.assertEqual(plan["scenes"][1]["transition_in"], "whip")
 
+    def test_uses_structured_scene_directives_for_non_english_content(self):
+        plan = build_editing_plan(
+            [{
+                "id": "telugu-reveal",
+                "title": "రహస్యం బయటపడింది",
+                "description": "పప్పు ఒక ఆశ్చర్యకరమైన విషయాన్ని కనుగొంటాడు.",
+                "location": "గ్రామం",
+                "characters": ["పప్పు"],
+                "action": "పప్పు పెట్టెను తెరిచి ఆశ్చర్యపోతాడు.",
+                "dialogue": [{"speaker": "పప్పు", "text": "ఇది ఎలా జరిగింది?", "emotion": "ఆశ్చర్యం"}],
+                "visual_instructions": "పెట్టె లోపల ఉన్న వస్తువును చూపించు.",
+                "duration_seconds": 4,
+                "editing_intent": "reveal",
+                "emotional_tone": "suspense",
+                "shot_preference": "close_up",
+                "camera_preference": "slow_push_in",
+                "transition_preference": "fade",
+            }]
+        )
+        item = plan["scenes"][0]
+        self.assertEqual(item["emotion"], "suspense")
+        self.assertEqual(item["shot_type"], "close_up")
+        self.assertEqual(item["camera_motion"], "slow_push_in")
+        self.assertEqual(item["transition_in"], "fade")
+
     def test_rejects_timeline_gap_or_overlap(self):
         plan = build_editing_plan([scene("one", 2), scene("two", 2)])
         plan["scenes"][1]["start_frame"] += 1
