@@ -73,7 +73,8 @@ The server intentionally binds to localhost only.
 4. Review the screenplay, select another concept or regenerate individual scenes.
 5. Assign Sarvam speaker IDs and tune pace, pitch, loudness and expressiveness per character. Use **Preview** to listen before rendering.
 6. Optionally upload an MP3/WAV background music bed.
-7. Optionally upload an edited MP4 reference. FFmpeg measures dimensions, duration, frame rate, shot changes, cut pace and audio silence. Groq vision inspects up to three sampled frames and infers a broad reusable editing profile.
+7. Optionally attach a per-scene MP3/WAV sound effect or ambience clip, and set its start offset and volume.
+8. Optionally upload an edited MP4 reference. FFmpeg measures dimensions, duration, frame rate, shot changes, cut pace and audio silence. Groq vision inspects up to three sampled frames and infers a broad reusable editing profile.
 8. Review and reorder scenes in the frame-based scene timeline.
 9. Optionally import a separate MP4 clip into an individual scene.
 10. Save and approve the screenplay, then render it with Remotion.
@@ -81,7 +82,7 @@ The server intentionally binds to localhost only.
 
 ## Editing and timeline engine
 
-The deterministic editing planner considers screenplay actions, dialogue emotion, scene text, shot intent and optional reference style profile. It generates a validated frame-based plan containing shot size, camera motion, bounded zoom, transition type and a short rationale.
+The deterministic editing planner considers screenplay actions, dialogue emotion, scene text, structured multilingual scene intent, explicit shot/camera preferences and an optional reference style profile. It generates a validated frame-based plan containing shot size, camera motion, bounded zoom, transition type and a short rationale. Groq is prompted to classify scene intent separately from the selected dialogue language, so Telugu and other non-English scripts can still drive the same editing controls.
 
 The reference analyzer does **not** recover an original editor's exact keyframes, layers, plugins, font files or project timeline. It estimates broad patterns from media statistics and a small number of sampled images. Use the profile as style guidance, not an exact reconstruction.
 
@@ -89,10 +90,10 @@ The timeline UI currently supports scene reordering and shows scene-video, dialo
 
 ## Animation and video limitations
 
-- Stick-figure output is a procedural 2D animation.
-- 3D output is currently procedural Three.js geometry with stylized character-specific details for names such as Pappu/Panda and Tiger/Seth.
+- Stick-figure output is a procedural 2D animation. When Sarvam audio is present, its RMS amplitude envelope drives approximate mouth opening/closing; this is not phoneme/viseme lip-sync.
+- 3D output is currently procedural Three.js geometry with stylized character-specific details for names such as Pappu/Panda and Tiger/Seth. Dialogue audio envelopes also drive approximate 3D mouth motion.
 - The current 3D characters are not full Blender-rigged or glTF characters. Advanced skinning, facial rigs, viseme-based lip sync and cinematic character acting still require dedicated model assets and animation rigs.
-- Imported per-scene MP4s are used as muted visual layers; dialogue, narration and background music are composed by Remotion.
+- Imported per-scene MP4s are used as muted visual layers; dialogue, narration, per-scene sound effects/ambience and background music are composed by Remotion.
 - No external generative video service is called automatically. A later provider adapter can be added without replacing the timeline compiler.
 - Reference analysis requires FFmpeg/FFprobe on PATH and accepts MP4 files up to 200 MB and 15 minutes.
 - Sarvam voice preview and final voice rendering require a working Sarvam API key, supported language and valid speaker ID.
