@@ -407,6 +407,33 @@ class SpeechAudioTests(unittest.TestCase):
         self.assertEqual(sent_payload["loudness"], 1.1)
         self.assertEqual(sent_payload["temperature"], 0.7)
 
+    def test_wav_mouth_envelope_measures_speech_energy(self):
+        buffer = io.BytesIO()
+        sample_rate = 8000
+        with wave.open(buffer, "wb") as audio_file:
+            audio_file.setnchannels(1)
+            audio_file.setsampwidth(2)
+            audio_file.setframerate(sample_rate)
+            audio_file.writeframes(b"\x00\x00" * 480)
+            audio_file.writeframes(b"\xff\x7f" * 480)
+            audio_file.writeframes(b"\x00\x00" * 480)
+        envelope = studio._wav_mouth_envelope(buffer.getvalue(), window_seconds=0.06)
+        self.assertGreaterEqual(len(envelope), 3)
+        self.assertEqual(envelope[0], 0.0)
+        self.assertGreater(envelope[1], 0.9)
+        self.assertEqual(envelope[2], 0.0)
+
+    def test_sarvam_voice_settings_are_range_checked(self):
+        defaults = studio._normalize_sarvam_voice_settings()
+        self.assertEqual(defaults, {
+            "pace": 1.0,
+            "pitch": 0.0,
+            "loudness": 1.0,
+            "temperature": 0.6,
+        })
+        with self.assertRaisesRegex(studio.StudioError, "pace"):
+            studio._normalize_sarvam_voice_settings({"pace": 2.1})
+
     def test_sarvam_configuration_errors_are_explicit(self):
         with patch.object(studio, "_configuration", return_value={}):
             with self.assertRaisesRegex(studio.StudioError, "SARVAM_API_KEY"):
