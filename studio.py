@@ -1455,6 +1455,8 @@ def _set_job(job_id: str, status: str, message: str, result: dict | None = None,
 
 def _render_record(row: sqlite3.Row) -> dict:
     record = dict(row)
+    raw_qa = record.pop("qa_report_json", None)
+    record["qa_report"] = json.loads(raw_qa) if raw_qa else None
     record["video_url"] = (
         f"/api/renders/{record['id']}/video"
         if record["status"] == "succeeded"
@@ -1494,12 +1496,18 @@ def _set_render(
     message: str,
     output_filename: str | None = None,
     error: str | None = None,
+    qa_report: dict | None = None,
 ) -> None:
     with _connect() as connection:
         connection.execute(
             "UPDATE render_jobs SET status=?, message=?, "
-            "output_filename=COALESCE(?, output_filename), error=?, updated_at=? WHERE id=?",
-            (status, message, output_filename, error, _utc_now(), render_id),
+            "output_filename=COALESCE(?, output_filename), error=?, "
+            "qa_report_json=COALESCE(?, qa_report_json), updated_at=? WHERE id=?",
+            (
+                status, message, output_filename, error,
+                json.dumps(qa_report, ensure_ascii=False) if qa_report is not None else None,
+                _utc_now(), render_id,
+            ),
         )
 
 
@@ -1549,7 +1557,9 @@ def _render_props(project: dict) -> dict:
     if not isinstance(scenes, list) or not scenes:
         raise ValueError("The project script has no renderable scenes.")
     plan = validate_editing_plan(
-        script.get("editing_plan") or build_editing_plan(scenes, fps=30),
+        script.get("editing_plan") or build_editing_plan(
+            scenes, fps=30, reference_profile=script.get("reference_profile")
+        ),
         len(scenes),
         fps=30,
     )
@@ -1955,13 +1965,25 @@ def _run_render(render_id: str) -> None:
             )
         if not output_path.is_file() or output_path.stat().st_size < 1024:
             raise StudioError("Remotion finished without producing a valid MP4 file.")
+        try:
+            qa_report = inspect_rendered_video(
+                output_path,
+                expected_duration=props.get("estimated_duration_seconds"),
+            )
+        except MediaAnalysisError as qa_error:
+            qa_report = {
+                "ok": None,
+                "checks": {},
+                "warnings": [f"Automated quality checks unavailable: {qa_error}"],
+            }
         _set_render(
             render_id,
             "succeeded",
-            "Video rendered and ready to preview or download",
+            "Video rendered; automated quality checks completed",
             output_filename=output_path.name,
+            qa_report=qa_report,
         )
-    except (StudioError, ValueError, OSError, sqlite3.Error) as exc:
+    except (StudioError, MediaAnalysisError, ValueError, OSError, sqlite3.Error) as exc:
         LOGGER.warning("Video render %s failed: %s", render_id, exc)
         _set_render(render_id, "failed", "Video rendering failed", error=str(exc))
     finally:
@@ -2046,6 +2068,14 @@ def _run_job(job_id: str) -> None:
             }
             _save_project(project, result, project["id"])
             _set_job(job_id, "succeeded", "Script generated for the selected concept", {"project_id": project["id"]})
+        elif job["job_type"] == "analyze_reference":
+            _set_job(job_id, "running", "Analyzing reference video")
+            result = _analyze_reference_job(
+                job["project_id"],
+                payload["relative_path"],
+                on_progress=lambda message: _set_job(job_id, "running", message),
+            )
+            _set_job(job_id, "succeeded", "Reference style profile is ready", result)
         elif job["job_type"] == "regenerate_scene":
             project = get_project(job["project_id"])
             if not project:
@@ -2061,7 +2091,7 @@ def _run_job(job_id: str) -> None:
             _set_job(job_id, "succeeded", "Scene regenerated", {"project_id": project["id"]})
         else:
             raise ValueError("Unsupported AI job type.")
-    except (StudioError, ValueError, sqlite3.Error) as exc:
+    except (StudioError, MediaAnalysisError, ValueError, sqlite3.Error) as exc:
         LOGGER.warning("AI job %s failed: %s", job_id, exc)
         _set_job(job_id, "failed", "Generation failed", error=str(exc))
 
