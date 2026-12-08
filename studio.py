@@ -148,6 +148,11 @@ ENVIRONMENT_ACTIONS = {
     "walk",
 }
 ENVIRONMENT_POSITIONS = {"background", "center", "left", "right"}
+EDITING_INTENTS = {"hook", "setup", "explanation", "action", "reveal", "emotional", "comedy", "ending", "neutral"}
+EDITING_TONES = {"neutral", "curious", "excited", "serious", "emotional", "comedic", "suspense", "action", "informative"}
+SHOT_PREFERENCES = {"auto", "wide", "medium", "close_up", "insert"}
+CAMERA_PREFERENCES = {"auto", "static", "slow_push_in", "push_in", "pull_out", "pan_left", "pan_right", "tracking"}
+TRANSITION_PREFERENCES = {"auto", "cut", "fade", "whip"}
 SARVAM_LANGUAGE_CODES = {
     "bn": "bn-IN",
     "en": "en-IN",
@@ -705,6 +710,21 @@ def validate_script(script: object, language_code: str) -> dict:
             ):
                 raise StudioError(f"Scene {index + 1} has an invalid imported video asset path.")
 
+        editing_intent = scene.get("editing_intent", "neutral")
+        emotional_tone = scene.get("emotional_tone", "neutral")
+        shot_preference = scene.get("shot_preference", "auto")
+        camera_preference = scene.get("camera_preference", "auto")
+        transition_preference = scene.get("transition_preference", "auto")
+        for label, value, allowed in (
+            ("editing intent", editing_intent, EDITING_INTENTS),
+            ("emotional tone", emotional_tone, EDITING_TONES),
+            ("shot preference", shot_preference, SHOT_PREFERENCES),
+            ("camera preference", camera_preference, CAMERA_PREFERENCES),
+            ("transition preference", transition_preference, TRANSITION_PREFERENCES),
+        ):
+            if not isinstance(value, str) or value not in allowed:
+                raise StudioError(f"Scene {index + 1} has an unsupported {label}.")
+
         clean_scenes.append(
             {
                 "id": str(scene.get("id") or f"scene_{index + 1}")[:80],
@@ -720,6 +740,11 @@ def validate_script(script: object, language_code: str) -> dict:
                 "camera": clean_camera,
                 "sound_effects": clean_sound_effects,
                 "music_cue": _required_text(scene.get("music_cue", "None"), f"scene {index + 1} music cue", 400),
+                "editing_intent": editing_intent,
+                "emotional_tone": emotional_tone,
+                "shot_preference": shot_preference,
+                "camera_preference": camera_preference,
+                "transition_preference": transition_preference,
                 "duration_seconds": round(float(duration), 2),
                 **({"source_video": source_video} if source_video else {}),
             }
@@ -985,6 +1010,11 @@ def _generate_selected_script(project: dict, concept: dict, on_progress=None) ->
         "camera": "string",
         "sound_effects": ["sound cue string; use [] if none"],
         "music_cue": "string; use None if no music",
+        "editing_intent": "hook|setup|explanation|action|reveal|emotional|comedy|ending|neutral",
+        "emotional_tone": "neutral|curious|excited|serious|emotional|comedic|suspense|action|informative",
+        "shot_preference": "auto|wide|medium|close_up|insert",
+        "camera_preference": "auto|static|slow_push_in|push_in|pull_out|pan_left|pan_right|tracking",
+        "transition_preference": "auto|cut|fade|whip",
         "duration_seconds": 15,
     }
 
@@ -1025,7 +1055,11 @@ def _generate_selected_script(project: dict, concept: dict, on_progress=None) ->
                 "Every scene must include a numeric duration_seconds and all fields in the schema. "
                 "Keep visual_instructions to one concise sentence based on the location, description "
                 "and action, and camera to one short framing or movement direction of at most 120 characters. "
-                "Keep other fields concise but useful for production. Add at most three motion_cues "
+                "For each scene choose the structured editing_intent, emotional_tone, shot_preference, "
+                "camera_preference and transition_preference fields from the supplied enums. Prefer auto "
+                "when a specific edit is not justified. Base these fields on the meaning of the scene in "
+                "the selected language, not on English keyword matching. Keep other fields concise but "
+                "useful for production. Add at most three motion_cues "
                 "per scene, only for actions stated or directly implied by its action and visual "
                 "direction. Use these action labels only: celebrate, dance, enter, fight, gesture, "
                 "hug, jump, look, point, reach, react, run, sit, stand, talk, turn, walk, wave. "
@@ -1157,8 +1191,15 @@ def _regenerate_scene(project: dict, scene_index: int, instruction: str) -> dict
         "the selected story concept, language and animation style. Do not change unrelated "
         "characters or established facts. Return only one JSON scene with id, title, "
         "description, location, characters, action, dialogue, motion_cues, environment_elements, "
-        "visual_instructions, camera, sound_effects, music_cue and duration_seconds. Include up "
-        "to three concrete motion_cues with zero-based dialogue_index or null, and up to six "
+        "visual_instructions, camera, sound_effects, music_cue, editing_intent, emotional_tone, "
+        "shot_preference, camera_preference, transition_preference and duration_seconds. Include "
+        "the exact directive enums: intents hook, setup, explanation, action, reveal, emotional, "
+        "comedy, ending, neutral; tones neutral, curious, excited, serious, emotional, comedic, "
+        "suspense, action, informative; shots auto, wide, medium, close_up, insert; cameras auto, "
+        "static, slow_push_in, push_in, pull_out, pan_left, pan_right, tracking; transitions auto, "
+        "cut, fade, whip. Use auto when uncertain, and assign these from the story meaning even "
+        "when the dialogue is not English. Include up to three concrete motion_cues with zero-based "
+        "dialogue_index or null, and up to six "
         "environment_elements that match the location and are supported by the screenplay. "
         "Environment kinds: animal, building, cloud, fence, flower, mountain, moon, plant, rock, "
         "stars, sun, tree, water. Environment actions: fly, graze, hop, run, rustle, still, sway, "
