@@ -552,3 +552,16 @@ button.timeline-segment:hover { border-color: var(--accent); color: var(--text);
   background: rgba(112,202,216,.12);
   color: var(--text-soft);
 }
+
+
+.scene-drag-handle {
+  cursor: grab;
+  color: var(--muted);
+  touch-action: none;
+}
+.scene-drag-handle:active { cursor: grabbing; }
+.scene-card.scene-dragging {
+  opacity: .55;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(200,244,119,.08);
+}
