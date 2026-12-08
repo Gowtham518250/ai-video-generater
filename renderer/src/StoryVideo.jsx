@@ -216,9 +216,21 @@ function motionForCharacter(cues, name, time) {
 }
 
 function activeSpeech(audioCues, time) {
-  return audioCues.find(
-    (cue) => time >= cue.start_seconds && time < cue.start_seconds + cue.duration_seconds,
-  ) || null;
+  const cue = audioCues.find(
+    (item) => time >= item.start_seconds && time < item.start_seconds + item.duration_seconds,
+  );
+  if (!cue) return null;
+  const elapsed = Math.max(0, time - cue.start_seconds);
+  const interval = Number(cue.envelope_interval_seconds) || 0.06;
+  const envelope = Array.isArray(cue.mouth_envelope) ? cue.mouth_envelope : null;
+  const envelopeIndex = Math.min(
+    Math.max(0, Math.floor(elapsed / interval)),
+    Math.max(0, (envelope?.length || 1) - 1),
+  );
+  return {
+    ...cue,
+    mouth_strength: envelope?.length ? Number(envelope[envelopeIndex]) || 0 : null,
+  };
 }
 
 function EnvironmentDecor2D({ scene, time }) {
@@ -406,7 +418,7 @@ function EnvironmentDecor2D({ scene, time }) {
   );
 }
 
-function StickFigure({ name, index, count, time, motion, speaking }) {
+function StickFigure({ name, index, count, time, motion, speaking, mouthStrength }) {
   const action = motion?.action || "idle";
   const phase = motion?.synchronized ? 0 : index * 1.7;
   const cycle = time * (action === "run" ? 9 : 5) + phase;
@@ -458,7 +470,11 @@ function StickFigure({ name, index, count, time, motion, speaking }) {
     : armLift
       ? 157 - armLift + (action === "dance" ? Math.cos(cycle) * 18 : 0)
       : 221 - Math.abs(stride) * 20;
-  const mouthOpen = speaking && Math.sin(time * 15) > 0;
+  const mouthOpen = speaking && (
+    typeof mouthStrength === "number"
+      ? mouthStrength > 0.075
+      : Math.sin(time * 15) > 0
+  );
   const headTilt = action === "look"
     ? Math.sin(time * 0.8) * 8
     : action === "react"
@@ -591,13 +607,14 @@ function StickWorld({ scene, sceneIndex, palette, time, duration, audioCues }) {
           time={time}
           motion={motionForCharacter(motionCues, character, time)}
           speaking={speech?.speaker.toLocaleLowerCase() === character.toLocaleLowerCase()}
+          mouthStrength={speech?.speaker.toLocaleLowerCase() === character.toLocaleLowerCase() ? speech.mouth_strength : 0}
         />
       ))}
     </div>
   );
 }
 
-function Character3D({ name, index, count, time, color, motion, speaking }) {
+function Character3D({ name, index, count, time, color, motion, speaking, mouthStrength }) {
   const normalizedName = String(name || "").toLowerCase();
   const isPanda = /panda|pappu/.test(normalizedName);
   const isTiger = /tiger|seth/.test(normalizedName);
@@ -739,7 +756,14 @@ function Character3D({ name, index, count, time, color, motion, speaking }) {
         <meshStandardMaterial color="#26212b" roughness={0.9} />
       </mesh>
       {speaking ? (
-        <mesh position={[0, 1.58, 0.39]} scale={[0.09, 0.04 + Math.abs(Math.sin(time * 15)) * 0.09, 0.035]}>
+        <mesh
+          position={[0, 1.58, 0.39]}
+          scale={[
+            0.09,
+            0.035 + (typeof mouthStrength === "number" ? mouthStrength : Math.abs(Math.sin(time * 15))) * 0.11,
+            0.035,
+          ]}
+        >
           <sphereGeometry args={[1, 10, 8]} />
           <meshBasicMaterial color="#23191b" />
         </mesh>
@@ -959,6 +983,7 @@ function ThreeWorld({ scene, palette, time, duration, audioCues }) {
           color={palette.accent}
           motion={motionForCharacter(motionCues, character, time)}
           speaking={speech?.speaker.toLocaleLowerCase() === character.toLocaleLowerCase()}
+          mouthStrength={speech?.speaker.toLocaleLowerCase() === character.toLocaleLowerCase() ? speech.mouth_strength : 0}
         />
       ))}
     </ThreeCanvas>
