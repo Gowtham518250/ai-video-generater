@@ -206,9 +206,19 @@
   function field(labelText, value, options = {}) {
     const wrap = node("label", "scene-field");
     wrap.append(node("span", "field-label", labelText));
-    const input = node(options.multiline ? "textarea" : "input", options.multiline ? "textarea" : "text-input");
-    input.value = value ?? "";
-    if (!options.multiline) input.type = options.type || "text";
+    const isSelect = Array.isArray(options.options);
+    const inputTag = isSelect ? "select" : options.multiline ? "textarea" : "input";
+    const input = node(inputTag, options.multiline ? "textarea" : "text-input");
+    if (isSelect) {
+      for (const optionValue of options.options) {
+        const option = node("option");
+        option.value = optionValue;
+        option.textContent = optionValue.replaceAll("_", " ");
+        input.append(option);
+      }
+    }
+    input.value = value ?? options.defaultValue ?? (isSelect ? options.options[0] : "");
+    if (!options.multiline && !isSelect) input.type = options.type || "text";
     if (options.maxLength) input.maxLength = options.maxLength;
     if (options.min !== undefined) input.min = String(options.min);
     if (options.step) input.step = String(options.step);
@@ -249,6 +259,26 @@
       field("Dialogue — one line per speaker (Name: words)", scene.dialogue.map((line) => `${line.speaker}: ${line.text}`).join("\n"), { key: "dialogue", multiline: true }),
       field("Visual direction", scene.visual_instructions, { key: "visual_instructions", multiline: true }),
       field("Camera direction", scene.camera, { key: "camera", multiline: true }),
+      field("Story beat / editing intent", scene.editing_intent || "neutral", {
+        key: "editing_intent",
+        options: ["hook", "setup", "explanation", "action", "reveal", "emotional", "comedy", "ending", "neutral"],
+      }),
+      field("Emotional tone", scene.emotional_tone || "neutral", {
+        key: "emotional_tone",
+        options: ["neutral", "curious", "excited", "serious", "emotional", "comedic", "suspense", "action", "informative"],
+      }),
+      field("Shot size", scene.shot_preference || "auto", {
+        key: "shot_preference",
+        options: ["auto", "wide", "medium", "close_up", "insert"],
+      }),
+      field("Camera movement", scene.camera_preference || "auto", {
+        key: "camera_preference",
+        options: ["auto", "static", "slow_push_in", "push_in", "pull_out", "pan_left", "pan_right", "tracking"],
+      }),
+      field("Transition", scene.transition_preference || "auto", {
+        key: "transition_preference",
+        options: ["auto", "cut", "fade", "whip"],
+      }),
       field("Sound effects (one per line)", scene.sound_effects.join("\n"), { key: "sound_effects", multiline: true }),
       field("Imported SFX offset (seconds)", scene.source_audio_offset_seconds ?? 0, { key: "source_audio_offset_seconds", type: "number", min: 0, step: 0.05 }),
       field("Imported SFX volume (0–1)", scene.source_audio_volume ?? 0.7, { key: "source_audio_volume", type: "number", min: 0, step: 0.05 }),
@@ -1104,6 +1134,11 @@
       if (previousMotionSource !== updatedMotionSource) scene.motion_cues = [];
       if (previousEnvironmentSource !== updatedEnvironmentSource) scene.environment_elements = [];
       scene.camera = values.camera.trim();
+      scene.editing_intent = values.editing_intent;
+      scene.emotional_tone = values.emotional_tone;
+      scene.shot_preference = values.shot_preference;
+      scene.camera_preference = values.camera_preference;
+      scene.transition_preference = values.transition_preference;
       scene.sound_effects = values.sound_effects.split(/\r?\n/).map((item) => item.trim()).filter(Boolean);
       scene.music_cue = values.music_cue.trim();
       if (!scene.title || !scene.description || !scene.action || !scene.visual_instructions || !scene.camera || !scene.music_cue) {
