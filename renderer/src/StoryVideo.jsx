@@ -2,6 +2,7 @@ import React from "react";
 import { ThreeCanvas } from "@remotion/three";
 import {
   Audio,
+  OffthreadVideo,
   AbsoluteFill,
   Sequence,
   interpolate,
@@ -597,6 +598,12 @@ function StickWorld({ scene, sceneIndex, palette, time, duration, audioCues }) {
 }
 
 function Character3D({ name, index, count, time, color, motion, speaking }) {
+  const normalizedName = String(name || "").toLowerCase();
+  const isPanda = /panda|pappu/.test(normalizedName);
+  const isTiger = /tiger|seth/.test(normalizedName);
+  const headColor = isPanda ? "#f5f2eb" : isTiger ? "#e8993e" : "#f0c7a2";
+  const bodyColor = isPanda ? "#f5f2eb" : isTiger ? "#df8733" : color;
+  const limbColor = isPanda ? "#292a30" : isTiger ? "#df8733" : "#d7a47f";
   const action = motion?.action || "idle";
   const phase = motion?.synchronized ? 0 : index * 1.6;
   const cycle = time * (action === "run" ? 9 : 5) + phase;
@@ -642,16 +649,64 @@ function Character3D({ name, index, count, time, color, motion, speaking }) {
   return (
     <group position={[x + travel, -0.5 + jump, 0]} rotation={[0, 0, bodyTilt]}>
       <mesh position={[0, 1.65, 0]} castShadow>
-        <sphereGeometry args={[0.43, 24, 20]} />
-        <meshStandardMaterial color="#f0c7a2" roughness={0.78} />
+        <sphereGeometry args={[0.46, 28, 24]} />
+        <meshStandardMaterial color={headColor} roughness={0.82} />
       </mesh>
       <mesh position={[0, 0.55, 0]} castShadow>
         <capsuleGeometry args={[0.35, 0.95, 6, 12]} />
-        <meshStandardMaterial color={color} roughness={0.72} />
+        <meshStandardMaterial color={bodyColor} roughness={0.72} />
       </mesh>
+      {isPanda || isTiger ? (
+        <>
+          <mesh position={[-0.31, 2.02, 0]} scale={[0.72, 0.72, 0.55]} castShadow>
+            <sphereGeometry args={[0.22, 18, 14]} />
+            <meshStandardMaterial color={isPanda ? "#222329" : "#d77c2c"} roughness={0.85} />
+          </mesh>
+          <mesh position={[0.31, 2.02, 0]} scale={[0.72, 0.72, 0.55]} castShadow>
+            <sphereGeometry args={[0.22, 18, 14]} />
+            <meshStandardMaterial color={isPanda ? "#222329" : "#d77c2c"} roughness={0.85} />
+          </mesh>
+          <mesh position={[-0.16, 1.73, 0.385]} scale={[0.17, 0.22, 0.055]}>
+            <sphereGeometry args={[1, 18, 14]} />
+            <meshStandardMaterial color={isPanda ? "#222329" : "#fff7e9"} />
+          </mesh>
+          <mesh position={[0.16, 1.73, 0.385]} scale={[0.17, 0.22, 0.055]}>
+            <sphereGeometry args={[1, 18, 14]} />
+            <meshStandardMaterial color={isPanda ? "#222329" : "#fff7e9"} />
+          </mesh>
+          <mesh position={[0, 1.49, 0.405]} scale={[0.22, 0.14, 0.09]}>
+            <sphereGeometry args={[1, 18, 14]} />
+            <meshStandardMaterial color={isPanda ? "#eee9df" : "#fff0dc"} />
+          </mesh>
+          <mesh position={[0, 1.53, 0.485]} scale={[0.075, 0.05, 0.04]}>
+            <sphereGeometry args={[1, 12, 10]} />
+            <meshBasicMaterial color="#201b1c" />
+          </mesh>
+          {isTiger ? (
+            <>
+              <mesh position={[-0.12, 1.99, 0.26]} rotation={[0, 0, -0.35]} scale={[0.035, 0.2, 0.045]}>
+                <sphereGeometry args={[1, 10, 8]} />
+                <meshBasicMaterial color="#242027" />
+              </mesh>
+              <mesh position={[0.12, 1.99, 0.26]} rotation={[0, 0, 0.35]} scale={[0.035, 0.2, 0.045]}>
+                <sphereGeometry args={[1, 10, 8]} />
+                <meshBasicMaterial color="#242027" />
+              </mesh>
+              <mesh position={[-0.27, 1.45, 0.17]} rotation={[0, 0, -0.25]} scale={[0.04, 0.22, 0.06]}>
+                <sphereGeometry args={[1, 10, 8]} />
+                <meshBasicMaterial color="#242027" />
+              </mesh>
+              <mesh position={[0.27, 1.45, 0.17]} rotation={[0, 0, 0.25]} scale={[0.04, 0.22, 0.06]}>
+                <sphereGeometry args={[1, 10, 8]} />
+                <meshBasicMaterial color="#242027" />
+              </mesh>
+            </>
+          ) : null}
+        </>
+      ) : null}
       <mesh position={[-0.48, 0.72, 0]} rotation={[0, 0, armLift + step * 0.22]} castShadow>
         <capsuleGeometry args={[0.12, 0.75, 4, 8]} />
-        <meshStandardMaterial color="#d7a47f" roughness={0.8} />
+        <meshStandardMaterial color={limbColor} roughness={0.8} />
       </mesh>
       <mesh position={[0.48, 0.72, 0]} rotation={[0, 0, -armLift - step * 0.22 + armWave]} castShadow>
         <capsuleGeometry args={[0.12, 0.75, 4, 8]} />
@@ -659,7 +714,7 @@ function Character3D({ name, index, count, time, color, motion, speaking }) {
       </mesh>
       <mesh position={[-0.2, -0.35, 0]} rotation={[0, 0, step * 0.3]} castShadow>
         <capsuleGeometry args={[0.14, 0.72, 4, 8]} />
-        <meshStandardMaterial color="#262b39" roughness={0.85} />
+        <meshStandardMaterial color={isPanda ? "#292a30" : isTiger ? "#df8733" : "#262b39"} roughness={0.85} />
       </mesh>
       <mesh position={[0.2, -0.35, 0]} rotation={[0, 0, -step * 0.3]} castShadow>
         <capsuleGeometry args={[0.14, 0.72, 4, 8]} />
@@ -957,11 +1012,32 @@ function StoryScene({ scene, index, sceneCount, animationStyle, title, audioCues
   const time = frame / fps;
   const duration = Math.max(0.1, Number(scene.duration_seconds) || 0.1);
   const palette = paletteFor(scene, index);
-  const fade = Math.min(0.35, duration / 4);
-  const opacity = interpolate(time, [0, fade, duration - fade, duration], [0, 1, 1, 0], {
-    extrapolateLeft: "clamp",
-    extrapolateRight: "clamp",
-  });
+  const editing = scene.editing || {};
+  const transition = editing.transition_in || "fade";
+  const fade = transition === "fade" ? Math.min(0.35, duration / 4) : 0;
+  const opacity = fade
+    ? interpolate(time, [0, fade, duration - fade, duration], [0, 1, 1, 0], {
+        extrapolateLeft: "clamp",
+        extrapolateRight: "clamp",
+      })
+    : 1;
+  const cameraMotion = editing.camera_motion || "static";
+  const targetZoom = Math.min(1.25, Math.max(1, Number(editing.zoom) || 1));
+  const cameraZoom = cameraMotion === "pull_out"
+    ? interpolate(time, [0, duration], [targetZoom, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp" })
+    : ["push_in", "slow_push_in"].includes(cameraMotion)
+      ? interpolate(time, [0, duration], [1, targetZoom], { extrapolateLeft: "clamp", extrapolateRight: "clamp" })
+      : targetZoom;
+  const cameraX = cameraMotion === "pan_left"
+    ? interpolate(time, [0, duration], [24, -24], { extrapolateLeft: "clamp", extrapolateRight: "clamp" })
+    : cameraMotion === "pan_right"
+      ? interpolate(time, [0, duration], [-24, 24], { extrapolateLeft: "clamp", extrapolateRight: "clamp" })
+      : cameraMotion === "tracking"
+        ? Math.sin(time * 1.1) * 12
+        : 0;
+  const cameraY = transition === "whip"
+    ? interpolate(time, [0, Math.min(0.22, duration)], [42, 0], { extrapolateLeft: "clamp", extrapolateRight: "clamp" })
+    : 0;
 
   return (
     <AbsoluteFill
@@ -1009,18 +1085,35 @@ function StoryScene({ scene, index, sceneCount, animationStyle, title, audioCues
           {String(index + 1).padStart(2, "0")} / {String(sceneCount).padStart(2, "0")}
         </div>
       </div>
-      {animationStyle === "3d" ? (
-        <ThreeWorld scene={scene} palette={palette} time={time} duration={duration} audioCues={audioCues} />
-      ) : (
-        <StickWorld
-          scene={scene}
-          sceneIndex={index}
-          palette={palette}
-          time={time}
-          duration={duration}
-          audioCues={audioCues}
-        />
-      )}
+      <div
+        style={{
+          position: "absolute",
+          inset: 0,
+          overflow: "hidden",
+          transform: `translate3d(${cameraX}px, ${cameraY}px, 0) scale(${cameraZoom})`,
+          transformOrigin: editing.shot_type === "insert" ? "50% 45%" : "50% 50%",
+        }}
+      >
+        {scene.source_video ? (
+          <OffthreadVideo
+            src={staticFile(scene.source_video)}
+            muted
+            loop
+            style={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "cover" }}
+          />
+        ) : animationStyle === "3d" ? (
+          <ThreeWorld scene={scene} palette={palette} time={time} duration={duration} audioCues={audioCues} />
+        ) : (
+          <StickWorld
+            scene={scene}
+            sceneIndex={index}
+            palette={palette}
+            time={time}
+            duration={duration}
+            audioCues={audioCues}
+          />
+        )}
+      </div>
       <Subtitle audioCues={audioCues} time={time} />
     </AbsoluteFill>
   );
