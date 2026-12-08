@@ -173,6 +173,14 @@
           <p class="render-explainer">The planner chooses shot size, camera movement and transitions from scene actions, dialogue emotions and visual content. It avoids random effects.</p>
           <div id="editing-plan" class="editing-plan-list"></div>
           <div class="section-divider"></div>
+          <div class="card-heading"><div><p class="eyebrow">REFERENCE STYLE</p><h3>Analyze an edited reference video</h3></div><span class="count-pill">FFmpeg + Groq Vision</span></div>
+          <p class="render-explainer">Upload an MP4 to measure cut pacing, audio gaps and sample frames. Groq will infer a reusable style profile; exact original keyframes or plugins cannot be recovered from a rendered video.</p>
+          <div class="reference-upload-row">
+            <input id="reference-video" class="text-input" type="file" accept="video/mp4,.mp4">
+            <button id="analyze-reference" class="button button-secondary" type="button">Analyze reference</button>
+          </div>
+          <div id="reference-report" class="reference-report" aria-live="polite"></div>
+          <div class="section-divider"></div>
           <div class="card-heading">
             <div><p class="eyebrow">CODE-GENERATED VIDEO</p><h3>Render approved screenplay</h3></div>
             <span class="count-pill">Remotion · local MP4</span>
