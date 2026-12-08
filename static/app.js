@@ -502,6 +502,87 @@
     }
   }
 
+  function renderCharacterModels(project) {
+    const root = $("#character-models");
+    if (!root) return;
+    root.replaceChildren();
+    if (project.animation_style !== "3d") {
+      root.append(node("p", "field-hint", "Switch this project to 3D animation to use imported GLB character models."));
+      return;
+    }
+    const names = new Set();
+    for (const scene of project.script.scenes) {
+      for (const name of scene.characters || []) {
+        if (name) names.add(name);
+      }
+    }
+    const assigned = project.script.character_models || {};
+    if (!names.size) {
+      root.append(node("p", "empty-copy", "Add character names to scenes to import GLB models."));
+      return;
+    }
+    for (const name of names) {
+      const row = node("article", "character-model-row");
+      const details = node("div", "character-model-details");
+      details.append(
+        node("strong", "", name),
+        node("p", "field-hint", assigned[name] ? "Custom GLB model assigned to this character." : "Using the procedural Three.js character until a model is imported."),
+      );
+      const label = node("label", "button button-secondary small-button", assigned[name] ? "Replace GLB model" : "Import GLB model");
+      const input = node("input");
+      input.type = "file";
+      input.accept = ".glb,model/gltf-binary";
+      input.hidden = true;
+      input.dataset.uploadCharacterModel = name;
+      label.append(input);
+      row.append(details, label);
+      root.append(row);
+    }
+  }
+
+  async function uploadCharacterModel(input) {
+    const file = input.files?.[0];
+    if (!file || !state.project) return;
+    if (file.size > 150 * 1024 * 1024) {
+      showEditorMessage("GLB character models must be 150 MB or smaller.", "error");
+      input.value = "";
+      return;
+    }
+    if (!file.name.toLowerCase().endsWith(".glb")) {
+      showEditorMessage("Upload a binary glTF .glb file exported from Blender or another 3D tool.", "error");
+      input.value = "";
+      return;
+    }
+    const characterName = input.dataset.uploadCharacterModel;
+    input.disabled = true;
+    showEditorMessage(`Uploading 3D model for ${characterName}…`, "success");
+    try {
+      const response = await fetch(
+        `/api/projects/${encodeURIComponent(state.project.id)}/characters/${encodeURIComponent(characterName)}/model`,
+        {
+          method: "POST",
+          headers: {
+            "X-Local-App-Token": token,
+            "Content-Type": "model/gltf-binary",
+          },
+          body: file,
+        },
+      );
+      let result;
+      try { result = await response.json(); }
+      catch { throw new Error("The local server returned an invalid GLB upload response."); }
+      if (!response.ok) throw new Error(result.error || `Upload failed (${response.status}).`);
+      renderProject(result);
+      showEditorMessage(`GLB model assigned to ${characterName}. Approve and render to see it in 3D scenes.`, "success");
+      showToast(`Imported ${file.name}`);
+    } catch (error) {
+      showEditorMessage(error.message, "error");
+    } finally {
+      input.disabled = false;
+      input.value = "";
+    }
+  }
+
   function renderEditingPlan(project) {
     const list = $("#editing-plan");
     list.replaceChildren();
@@ -736,6 +817,7 @@
     const scenes = $("#scene-list");
     scenes.replaceChildren(...project.script.scenes.map(renderScene));
     renderVoiceProfiles(project);
+    renderCharacterModels(project);
     renderEditingPlan(project);
     renderReferenceAnalysis(project);
     renderTimeline(project);
@@ -1143,6 +1225,10 @@
       } finally {
         $("#generate-button").disabled = false;
       }
+    });
+    $("#character-models").addEventListener("change", async (event) => {
+      const input = event.target.closest("[data-upload-character-model]");
+      if (input) await uploadCharacterModel(input);
     });
     $("#scene-list").addEventListener("change", async (event) => {
       const input = event.target.closest("[data-upload-scene-clip]");
