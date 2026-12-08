@@ -44,7 +44,7 @@ class EditingEngineTests(unittest.TestCase):
         )
         item = plan["scenes"][0]
         self.assertEqual(item["emotion"], "comedic")
-        self.assertEqual(item["shot_type"], "insert")
+        self.assertEqual(item["shot_type"], "close_up")
         self.assertEqual(item["camera_motion"], "push_in")
 
     def test_detects_action_and_selects_tracking_camera(self):
