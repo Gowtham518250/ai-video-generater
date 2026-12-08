@@ -1732,6 +1732,7 @@ def _render_props(project: dict) -> dict:
         "background_music": background_music,
         "background_music_volume": float(background_music_volume),
         "character_models": character_models,
+        "reference_profile": script.get("reference_profile") or {},
     }
 
 
