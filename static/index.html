@@ -178,6 +178,11 @@
             <button id="upload-background-music" class="button button-secondary" type="button">Add music track</button>
           </div>
           <p id="background-music-status" class="field-hint"></p>
+          <label class="music-volume-control" for="background-music-volume">
+            <span class="field-label">Background music level <strong id="background-music-volume-label">16%</strong></span>
+            <input id="background-music-volume" type="range" min="0" max="1" step="0.01" value="0.16">
+            <span class="field-hint">Music automatically lowers while dialogue or narration is active.</span>
+          </label>
           <div class="section-divider"></div>
           <div class="card-heading"><div><p class="eyebrow">SMART EDITING</p><h3>Content-aware editing plan</h3></div><span class="count-pill">Frame-accurate · 30 FPS</span></div>
           <p class="render-explainer">The planner chooses shot size, camera movement and transitions from scene actions, dialogue emotions and visual content. It avoids random effects.</p>
