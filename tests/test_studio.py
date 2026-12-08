@@ -574,6 +574,40 @@ class SpeechAudioTests(unittest.TestCase):
                     self.assertEqual(mapped_language, language_name)
                     self.assertEqual(speaker, speaker_name)
 
+    def test_sarvam_rejects_model_mismatched_or_mixed_case_speaker_ids(self):
+        with patch.object(
+            studio,
+            "_configuration",
+            return_value={
+                "SARVAM_API_KEY": "test-key",
+                "SARVAM_TTS_MODEL": "bulbul:v4-flash",
+            },
+        ):
+            with self.assertRaisesRegex(studio.StudioError, "lowercase"):
+                studio._sarvam_settings("gu", "Pooja_GU_Conversational")
+            with self.assertRaisesRegex(studio.StudioError, "requires a persona"):
+                studio._sarvam_settings("gu", "pooja")
+        with patch.object(
+            studio,
+            "_configuration",
+            return_value={
+                "SARVAM_API_KEY": "test-key",
+                "SARVAM_TTS_MODEL": "bulbul:v3",
+            },
+        ):
+            with self.assertRaisesRegex(studio.StudioError, "uses short speaker IDs"):
+                studio._sarvam_settings("gu", "pooja_gu_conversational")
+            api_key, model, language_code, speaker = studio._sarvam_settings("gu", "pooja")
+            self.assertEqual(model, "bulbul:v3")
+            self.assertEqual(language_code, "gu-IN")
+            self.assertEqual(speaker, "pooja")
+
+    def test_script_voice_profiles_reject_mixed_case_speaker_ids(self):
+        script = valid_script()
+        script["voice_profiles"] = {"Mira": "Pooja_GU_Conversational"}
+        with self.assertRaisesRegex(studio.StudioError, "lowercase"):
+            studio.validate_script(script, "en")
+
     def test_sarvam_configuration_errors_are_explicit(self):
         with patch.object(studio, "_configuration", return_value={}):
             with self.assertRaisesRegex(studio.StudioError, "SARVAM_API_KEY"):
