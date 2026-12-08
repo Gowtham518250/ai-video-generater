@@ -9,6 +9,7 @@
     activeRenderPolls: new Set(),
     sarvamConfigured: null,
     toastTimer: null,
+    draggingSceneId: null,
   };
   const views = ["dashboard", "create", "library", "videos", "settings"];
   const $ = (selector, root = document) => root.querySelector(selector);
@@ -289,6 +290,11 @@
     const headline = node("div");
     headline.append(node("span", "scene-number", `SCENE ${String(index + 1).padStart(2, "0")}`), node("h4", "", scene.title));
     const order = node("div", "scene-order-actions");
+    const drag = node("button", "button button-secondary tiny-button scene-drag-handle", "⠿");
+    drag.type = "button";
+    drag.draggable = true;
+    drag.dataset.dragScene = "true";
+    drag.title = "Drag to reorder scene";
     const up = node("button", "button button-secondary tiny-button", "↑");
     up.type = "button";
     up.title = "Move scene earlier";
@@ -298,7 +304,7 @@
     down.type = "button";
     down.title = "Move scene later";
     down.dataset.moveScene = "1";
-    order.append(up, down);
+    order.append(drag, up, down);
     heading.append(headline, node("span", "count-pill", formatDuration(scene.duration_seconds)), order);
     card.append(heading);
 
@@ -1432,6 +1438,45 @@
       } catch (error) {
         showEditorMessage(error.message, "error");
       }
+    });
+    $("#scene-list").addEventListener("dragstart", (event) => {
+      const handle = event.target.closest("[data-drag-scene]");
+      if (!handle) {
+        event.preventDefault();
+        return;
+      }
+      const card = handle.closest(".scene-card");
+      if (!card) return;
+      state.draggingSceneId = card.dataset.sceneId;
+      card.classList.add("scene-dragging");
+      if (event.dataTransfer) {
+        event.dataTransfer.effectAllowed = "move";
+        event.dataTransfer.setData("text/plain", state.draggingSceneId);
+      }
+    });
+    $("#scene-list").addEventListener("dragover", (event) => {
+      if (!state.draggingSceneId) return;
+      const target = event.target.closest(".scene-card");
+      if (!target || target.dataset.sceneId === state.draggingSceneId) return;
+      event.preventDefault();
+      const list = $("#scene-list");
+      const dragging = $(".scene-card", list).find((card) => card.dataset.sceneId === state.draggingSceneId);
+      if (!dragging) return;
+      const bounds = target.getBoundingClientRect();
+      const insertAfter = event.clientY > bounds.top + bounds.height / 2;
+      list.insertBefore(dragging, insertAfter ? target.nextSibling : target);
+    });
+    $("#scene-list").addEventListener("drop", (event) => {
+      if (!state.draggingSceneId) return;
+      event.preventDefault();
+      refreshSceneOrderControls();
+      renderTimeline({ script: { scenes: timelineSceneDataFromCards(), background_music: state.project?.script?.background_music } });
+    });
+    $("#scene-list").addEventListener("dragend", () => {
+      $(".scene-card.scene-dragging", $("#scene-list")).forEach((card) => card.classList.remove("scene-dragging"));
+      state.draggingSceneId = null;
+      refreshSceneOrderControls();
+      renderTimeline({ script: { scenes: timelineSceneDataFromCards(), background_music: state.project?.script?.background_music } });
     });
     $("#scene-list").addEventListener("change", async (event) => {
       const input = event.target.closest("[data-upload-scene-clip]");
