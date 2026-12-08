@@ -135,6 +135,11 @@
         : "Add SARVAM_API_KEY to a local .env file to render dialogue.";
       $("#sarvam-indicator").textContent = data.sarvam_configured ? "Ready" : "Setup needed";
       $("#sarvam-indicator").className = `status-chip ${data.sarvam_configured ? "status-ready" : "status-warning"}`;
+      $("#media-status").textContent = data.ffmpeg_configured
+        ? "FFmpeg and FFprobe are available for reference analysis and render QA."
+        : "Install FFmpeg and FFprobe and add them to PATH for reference analysis and render QA.";
+      $("#media-indicator").textContent = data.ffmpeg_configured ? "Ready" : "Setup needed";
+      $("#media-indicator").className = `status-chip ${data.ffmpeg_configured ? "status-ready" : "status-warning"}`;
       $("#renderer-status").textContent = data.renderer_configured
         ? "Remotion and Node.js are ready for local video rendering."
         : "Install Node.js and the renderer dependencies to enable video rendering.";
@@ -149,6 +154,9 @@
       $("#sarvam-status").textContent = error.message;
       $("#sarvam-indicator").textContent = "Unavailable";
       $("#sarvam-indicator").className = "status-chip status-warning";
+      $("#media-status").textContent = error.message;
+      $("#media-indicator").textContent = "Unavailable";
+      $("#media-indicator").className = "status-chip status-warning";
       $("#renderer-status").textContent = error.message;
       $("#renderer-indicator").textContent = "Unavailable";
       $("#renderer-indicator").className = "status-chip status-warning";
