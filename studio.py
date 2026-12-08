@@ -573,7 +573,7 @@ def validate_script(script: object, language_code: str) -> dict:
         source_video = scene.get("source_video")
         if source_video is not None:
             if not isinstance(source_video, str) or not re.fullmatch(
-                r"studio-clips/[a-f0-9]{32}/scene_[1-9][0-9]*\\.mp4", source_video
+                r"studio-clips/[a-f0-9]{32}/scene_[1-9][0-9]*\.mp4", source_video
             ):
                 raise StudioError(f"Scene {index + 1} has an invalid imported video asset path.")
 
@@ -1546,15 +1546,15 @@ def _prepare_speech_audio(
     prepared_scenes = []
     total_dialogue_words = 0
     total_dialogue_duration = 0.0
+    voice_profiles = project.get("script", {}).get("voice_profiles", {})
+    voice_map = {
+        str(name).casefold(): value
+        for name, value in voice_profiles.items()
+        if isinstance(name, str) and isinstance(value, str)
+    } if isinstance(voice_profiles, dict) else {}
     for scene_index, scene in enumerate(props["scenes"]):
         prepared_lines = []
         for line_index, line in enumerate(scene.get("dialogue", [])):
-            voice_profiles = project.get("script", {}).get("voice_profiles", {})
-            voice_map = {
-                str(name).casefold(): value
-                for name, value in voice_profiles.items()
-                if isinstance(name, str) and isinstance(value, str)
-            } if isinstance(voice_profiles, dict) else {}
             speaker_override = voice_map.get(str(line["speaker"]).casefold())
             audio_data, duration = _sarvam_dialogue_audio(
                 line["text"],
