@@ -169,6 +169,14 @@
           <p class="render-explainer">Optionally assign a Sarvam speaker ID to each character. Leave blank to use the language default. Use speaker IDs available for your Sarvam model and language.</p>
           <div id="voice-profiles" class="voice-profile-list"></div>
           <div class="section-divider"></div>
+          <div class="card-heading"><div><p class="eyebrow">AUDIO MIX</p><h3>Background music</h3></div><span class="count-pill">MP3 / WAV</span></div>
+          <p class="render-explainer">Add a background music bed. Dialogue and narration stay on top; the music is mixed at a lower default level.</p>
+          <div class="reference-upload-row">
+            <input id="background-music" class="text-input" type="file" accept=".mp3,.wav,audio/mpeg,audio/wav">
+            <button id="upload-background-music" class="button button-secondary" type="button">Add music track</button>
+          </div>
+          <p id="background-music-status" class="field-hint"></p>
+          <div class="section-divider"></div>
           <div class="card-heading"><div><p class="eyebrow">SMART EDITING</p><h3>Content-aware editing plan</h3></div><span class="count-pill">Frame-accurate · 30 FPS</span></div>
           <p class="render-explainer">The planner chooses shot size, camera movement and transitions from scene actions, dialogue emotions and visual content. It avoids random effects.</p>
           <div id="editing-plan" class="editing-plan-list"></div>
