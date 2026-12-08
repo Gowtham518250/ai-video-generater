@@ -361,6 +361,79 @@
     }
   }
 
+  function renderReferenceAnalysis(project) {
+    const root = $("#reference-report");
+    if (!root) return;
+    root.replaceChildren();
+    const record = project.reference_analysis;
+    if (!record) {
+      root.append(node("p", "field-hint", "No reference video analyzed for this project."));
+      return;
+    }
+    const stateLine = node("p", "reference-state", `Analysis status: ${record.status}`);
+    root.append(stateLine);
+    if (record.error) root.append(node("p", "video-error", record.error));
+    const metadata = record.analysis?.metadata;
+    const cuts = record.analysis?.cut_analysis;
+    if (metadata) {
+      const metrics = node("div", "reference-metrics");
+      metrics.append(
+        node("span", "score-chip", `${metadata.width}×${metadata.height}`),
+        node("span", "score-chip", `${formatDuration(metadata.duration_seconds)}`),
+        node("span", "score-chip", metadata.fps ? `${metadata.fps} FPS` : "FPS unknown"),
+        node("span", "score-chip", `${cuts?.scene_change_count ?? 0} detected cuts`),
+        node("span", "score-chip", `Avg shot ${cuts?.average_shot_seconds ?? "—"}s`),
+      );
+      root.append(metrics);
+    }
+    const profile = record.profile || project.script.reference_profile;
+    if (profile) {
+      const summary = node("div", "reference-profile");
+      summary.append(
+        node("strong", "", "Inferred style profile"),
+        node("p", "", `Pacing: ${profile.pacing} · Camera: ${profile.camera_bias} · Shots: ${profile.shot_bias}`),
+        node("p", "", `Transitions: ${profile.transition_bias} · Captions: ${profile.caption_style}`),
+        node("p", "", `Color: ${profile.color_treatment} · Effect density: ${profile.effect_density} · Confidence: ${Math.round(profile.confidence * 100)}%`),
+      );
+      for (const observation of (profile.observations || [])) summary.append(node("p", "field-hint", observation));
+      root.append(summary);
+    }
+    if (record.status === "queued" || record.status === "running") {
+      root.append(node("p", "field-hint", "Reference analysis is running in the background."));
+    }
+  }
+
+  async function uploadReferenceVideo() {
+    const input = $("#reference-video");
+    const file = input.files?.[0];
+    if (!file || !state.project) throw new Error("Choose an MP4 reference video first.");
+    if (file.size > 200 * 1024 * 1024) throw new Error("Reference videos must be 200 MB or smaller.");
+    if (file.type && file.type !== "video/mp4" && !file.name.toLowerCase().endsWith(".mp4")) {
+      throw new Error("Choose an MP4 reference video.");
+    }
+    const button = $("#analyze-reference");
+    button.disabled = true;
+    try {
+      const response = await fetch(
+        `/api/projects/${encodeURIComponent(state.project.id)}/reference`,
+        {
+          method: "POST",
+          headers: { "X-Local-App-Token": token, "Content-Type": "video/mp4" },
+          body: file,
+        },
+      );
+      let result;
+      try { result = await response.json(); }
+      catch { throw new Error("The local server returned an invalid upload response."); }
+      if (!response.ok) throw new Error(result.error || `Upload failed (${response.status}).`);
+      showEditorMessage("Reference uploaded. FFmpeg and Groq vision analysis has started.", "success");
+      await waitForJob(result.job_id);
+    } finally {
+      button.disabled = false;
+      input.value = "";
+    }
+  }
+
   function updateRenderHint() {
     if (!state.project) return;
     const hasDialogue = state.project.script.scenes.some((scene) => scene.dialogue.length > 0);
@@ -389,6 +462,7 @@
     scenes.replaceChildren(...project.script.scenes.map(renderScene));
     renderVoiceProfiles(project);
     renderEditingPlan(project);
+    renderReferenceAnalysis(project);
     refreshProjectRenders(project.id);
   }
 
@@ -406,6 +480,19 @@
     card.append(heading);
     const description = node("p", "video-card-message", render.message);
     card.append(description);
+    if (render.qa_report) {
+      const qa = node("div", "qa-report");
+      const status = render.qa_report.ok === true
+        ? "Automated checks passed"
+        : render.qa_report.ok === false
+          ? "Quality checks found a structural issue"
+          : "Quality checks partially available";
+      qa.append(node("strong", "", status));
+      for (const warning of (render.qa_report.warnings || []).slice(0, 4)) {
+        qa.append(node("p", "", warning));
+      }
+      card.append(qa);
+    }
     if (render.status === "succeeded" && render.video_url) {
       const video = node("video", "video-preview");
       video.controls = true;
@@ -523,7 +610,12 @@
     while (state.activeJobId === jobId) {
       await new Promise((resolve) => setTimeout(resolve, 1200));
       const job = await api(`/api/jobs/${encodeURIComponent(jobId)}`);
-      setJobStatus(job.message, job.status === "queued" ? "Waiting for a worker." : "Groq is generating structured story content.");
+      const detail = job.status === "queued"
+        ? "Waiting for a worker."
+        : job.job_type === "analyze_reference"
+          ? "FFmpeg is measuring cuts and audio; Groq vision is inspecting sampled frames."
+          : "Groq is generating structured story content.";
+      setJobStatus(job.message, detail);
       if (job.status === "succeeded") {
         state.activeJobId = null;
         const project = await api(`/api/projects/${encodeURIComponent(job.result.project_id)}`);
@@ -751,6 +843,13 @@
     $("#scene-list").addEventListener("change", async (event) => {
       const input = event.target.closest("[data-upload-scene-clip]");
       if (input) await uploadSceneClip(input);
+    });
+    $("#analyze-reference").addEventListener("click", async () => {
+      try {
+        await uploadReferenceVideo();
+      } catch (error) {
+        showEditorMessage(error.message, "error");
+      }
     });
     $("#save-script").addEventListener("click", async () => {
       try {
