@@ -1,8 +1,9 @@
 import React from "react";
 import { ThreeCanvas } from "@remotion/three";
-import { useLoader } from "@react-three/fiber";
-import { Box3, Vector3 } from "three";
+import { useFrame, useLoader } from "@react-three/fiber";
+import { AnimationMixer, Box3, Vector3 } from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { clone as cloneSkeleton } from "three/examples/jsm/utils/SkeletonUtils.js";
 import {
   Audio,
   OffthreadVideo,
@@ -617,9 +618,9 @@ function StickWorld({ scene, sceneIndex, palette, time, duration, audioCues }) {
   );
 }
 
-function ImportedCharacter3D({ modelFile, position, rotation }) {
+function ImportedCharacter3D({ modelFile, position, rotation, time, motionAction }) {
   const gltf = useLoader(GLTFLoader, staticFile(modelFile));
-  const model = React.useMemo(() => gltf.scene.clone(true), [gltf.scene]);
+  const model = React.useMemo(() => cloneSkeleton(gltf.scene), [gltf.scene]);
   const placement = React.useMemo(() => {
     const bounds = new Box3().setFromObject(model);
     const size = bounds.getSize(new Vector3());
@@ -630,6 +631,40 @@ function ImportedCharacter3D({ modelFile, position, rotation }) {
       position: [-center.x * scale, -bounds.min.y * scale, -center.z * scale],
     };
   }, [model]);
+  const mixer = React.useMemo(() => new AnimationMixer(model), [model]);
+  const animationClip = React.useMemo(() => {
+    const clips = Array.isArray(gltf.animations) ? gltf.animations : [];
+    if (!clips.length) return null;
+    const preferredName = String(motionAction || "idle").toLowerCase();
+    const alias = {
+      idle: ["idle", "stand", "rest"],
+      walk: ["walk", "walking"],
+      run: ["run", "running"],
+      dance: ["dance", "dancing"],
+      fight: ["fight", "punch", "attack"],
+      talk: ["talk", "speak", "talking"],
+      wave: ["wave", "waving"],
+      jump: ["jump", "jumping"],
+      celebrate: ["celebrate", "cheer"],
+    }[preferredName] || [preferredName];
+    return clips.find((clip) => alias.some((name) => clip.name.toLowerCase().includes(name)))
+      || clips[0];
+  }, [gltf.animations, motionAction]);
+
+  React.useEffect(() => {
+    mixer.stopAllAction();
+    if (animationClip) {
+      mixer.clipAction(animationClip).reset().play();
+    }
+    return () => mixer.stopAllAction();
+  }, [mixer, animationClip]);
+
+  useFrame(() => {
+    if (animationClip) {
+      const duration = Math.max(0.001, animationClip.duration);
+      mixer.setTime(((Math.max(0, time) % duration) + duration) % duration);
+    }
+  });
 
   return (
     <group position={position} rotation={rotation}>
@@ -706,6 +741,8 @@ function Character3D({
           modelFile={modelFile}
           position={[x + travel, -2.05 + jump, 0]}
           rotation={[0, 0, bodyTilt]}
+          time={time}
+          motionAction={action}
         />
       </React.Suspense>
     );
