@@ -453,6 +453,7 @@ function EnvironmentDecor2D({ scene, time }) {
 
 function StickFigure({ name, index, count, time, motion, speaking, mouthStrength }) {
   const action = motion?.action || "idle";
+  const intensity = clamp(Number(motion?.intensity) || 1, 0.2, 2);
   const phase = motion?.synchronized ? 0 : index * 1.7;
   const cycle = time * (action === "run" ? 9 : 5) + phase;
   const stride = action === "walk" || action === "run" || action === "dance" || action === "fight"
@@ -460,7 +461,7 @@ function StickFigure({ name, index, count, time, motion, speaking, mouthStrength
     : 0;
   const dance = action === "dance";
   const talkingGesture = action === "talk" || action === "gesture" || speaking;
-  const armLift = dance
+  const armLift = (dance
     ? 84 + Math.sin(cycle) * 35
     : action === "reach" || action === "celebrate" || action === "gesture"
       ? 105
@@ -470,7 +471,7 @@ function StickFigure({ name, index, count, time, motion, speaking, mouthStrength
           ? 38
           : talkingGesture
             ? 24 + Math.sin(cycle * 0.7) * 20
-            : 0;
+            : 0) * intensity;
   const bodyTilt = dance
     ? Math.sin(cycle * 0.5) * 0.12
     : action === "run" || action === "fight"
@@ -480,19 +481,19 @@ function StickFigure({ name, index, count, time, motion, speaking, mouthStrength
         : action === "turn"
           ? Math.sin(cycle * 0.65) * 0.2
       : 0;
-  const jump = action === "jump"
+  const jump = (action === "jump"
     ? Math.abs(Math.sin(motion.progress * Math.PI)) * 95
     : dance
       ? Math.abs(Math.sin(cycle)) * 30
-      : 0;
+      : 0) * intensity;
   const entrance = action === "enter" ? 1 - motion.progress : 0;
   const spread = count === 1 ? 0 : (index - (count - 1) / 2) * 250;
   const entranceOffset = entrance * (index % 2 ? 520 : -520);
-  const travel = action === "walk"
+  const travel = (action === "walk"
     ? Math.sin(cycle * 0.4) * 38
     : action === "run"
       ? Math.sin(cycle * 0.28) * 110
-      : 0;
+      : 0) * intensity;
   const leftArmX = action === "hug" ? 78 : action === "fight" ? 110 + stride * 48 : 47;
   const rightArmX = action === "point" ? 205 : action === "hug" ? 142 : action === "fight" ? 110 - stride * 48 : 170 + stride * 24;
   const leftArmY = armLift ? 157 - armLift : 231;
@@ -728,6 +729,7 @@ function Character3D({
   mouthStrength,
   modelFile,
 }) {
+  const intensity = clamp(Number(motion?.intensity) || 1, 0.2, 2);
   const normalizedName = String(name || "").toLowerCase();
   const isPanda = /panda|pappu/.test(normalizedName);
   const isTiger = /tiger|seth/.test(normalizedName);
@@ -744,18 +746,18 @@ function Character3D({
   const x = count === 1 ? 0 : (index - (count - 1) / 2) * 2.35;
   const progress = motion?.progress || 0;
   const reaction = action === "react" ? Math.sin(cycle * 5) * 0.06 : 0;
-  const travel = action === "enter"
+  const travel = (action === "enter"
     ? (index % 2 ? 1 : -1) * (1 - progress) * 5
     : action === "walk"
       ? Math.sin(cycle * 0.4) * 0.4
       : action === "run"
         ? Math.sin(cycle * 0.28) * 1.1
-        : 0;
-  const jump = action === "jump"
+        : 0) * intensity;
+  const jump = (action === "jump"
     ? Math.abs(Math.sin(progress * Math.PI)) * 1.4
     : action === "dance"
       ? Math.abs(Math.sin(cycle)) * 0.45
-      : 0;
+      : 0) * intensity;
   const bodyTilt = action === "dance"
     ? Math.sin(cycle * 0.5) * 0.2
     : action === "run" || action === "fight"
@@ -763,7 +765,7 @@ function Character3D({
       : action === "turn"
         ? Math.sin(cycle * 0.7) * 0.24
         : reaction;
-  const armLift = action === "dance" || action === "celebrate" || action === "gesture"
+  const armLift = (action === "dance" || action === "celebrate" || action === "gesture"
     ? 1.05 + Math.sin(cycle) * 0.35
     : action === "reach" || action === "point" || action === "wave" || action === "hug"
       ? 0.9
@@ -771,7 +773,7 @@ function Character3D({
         ? 0.75 + Math.abs(step) * 0.45
       : action === "talk" || speaking
         ? 0.35 + Math.sin(cycle * 0.7) * 0.2
-        : 0.32;
+        : 0.32) * intensity;
   const armWave = action === "wave"
     ? Math.sin(cycle * 1.8) * 0.45
     : action === "fight"
