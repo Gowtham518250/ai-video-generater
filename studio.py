@@ -7,6 +7,7 @@ import io
 import itertools
 import json
 import logging
+import math
 import os
 import queue
 import re
@@ -515,6 +516,31 @@ def validate_script(script: object, language_code: str) -> dict:
     if not isinstance(scenes, list) or not 1 <= len(scenes) <= MAX_SCENES:
         raise StudioError(f"Generated script must contain 1 to {MAX_SCENES} scenes.")
 
+    raw_voice_settings = script.get("voice_settings", {})
+    if not isinstance(raw_voice_settings, dict) or len(raw_voice_settings) > 30:
+        raise StudioError("Voice settings must be an object with at most 30 characters.")
+    voice_settings = {}
+    voice_setting_ranges = {
+        "pace": (0.5, 2.0, 1.0),
+        "pitch": (-0.5, 0.5, 0.0),
+        "loudness": (0.1, 2.5, 1.0),
+        "temperature": (0.01, 1.0, 0.6),
+    }
+    for character_name, raw_settings in raw_voice_settings.items():
+        if not isinstance(character_name, str) or not character_name.strip() or len(character_name.strip()) > 80:
+            raise StudioError("Voice settings character names must be 1 to 80 characters.")
+        if not isinstance(raw_settings, dict):
+            raise StudioError(f"Voice settings for {character_name} must be an object.")
+        clean_settings = {}
+        for key, (minimum, maximum, default) in voice_setting_ranges.items():
+            value = raw_settings.get(key, default)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+                raise StudioError(f"Voice setting {key} for {character_name} must be a finite number.")
+            if not minimum <= value <= maximum:
+                raise StudioError(f"Voice setting {key} for {character_name} must be between {minimum} and {maximum}.")
+            clean_settings[key] = float(value)
+        voice_settings[character_name.strip()] = clean_settings
+
     raw_voice_profiles = script.get("voice_profiles", {})
     if not isinstance(raw_voice_profiles, dict) or len(raw_voice_profiles) > 30:
         raise StudioError("Voice profiles must be an object with at most 30 characters.")
@@ -706,6 +732,7 @@ def validate_script(script: object, language_code: str) -> dict:
         "estimated_duration_seconds": round(float(estimated), 2),
         "scenes": clean_scenes,
         "voice_profiles": voice_profiles,
+        "voice_settings": voice_settings,
     }
 
 
@@ -1639,12 +1666,42 @@ def _wav_duration(audio_data: bytes) -> float:
     return duration
 
 
+def _normalize_sarvam_voice_settings(settings: object = None) -> dict:
+    defaults = {"pace": 1.0, "pitch": 0.0, "loudness": 1.0, "temperature": 0.6}
+    ranges = {
+        "pace": (0.5, 2.0),
+        "pitch": (-0.5, 0.5),
+        "loudness": (0.1, 2.5),
+        "temperature": (0.01, 1.0),
+    }
+    if settings is None:
+        return defaults
+    if not isinstance(settings, dict):
+        raise StudioError("Sarvam voice settings must be an object.")
+    clean = {}
+    for key, default in defaults.items():
+        value = settings.get(key, default)
+        minimum, maximum = ranges[key]
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            raise StudioError(f"Sarvam {key} must be a finite number.")
+        if not minimum <= value <= maximum:
+            raise StudioError(f"Sarvam {key} must be between {minimum} and {maximum}.")
+        clean[key] = round(float(value), 3)
+    return clean
+
+
 def _sarvam_dialogue_audio(
-    text: str, language_code: str, speaker_override: str | None = None
+    text: str,
+    language_code: str,
+    speaker_override: str | None = None,
+    voice_settings: dict | None = None,
 ) -> tuple[bytes, float]:
+    if not isinstance(text, str) or not text.strip() or len(text) > 2500:
+        raise StudioError("Sarvam speech text must contain 1 to 2,500 characters.")
+    settings = _normalize_sarvam_voice_settings(voice_settings)
     api_key, model, sarvam_language, speaker = _sarvam_settings(language_code, speaker_override)
     cache_key = hashlib.sha256(
-        "\0".join((model, sarvam_language, speaker, text)).encode("utf-8")
+        json.dumps([model, sarvam_language, speaker, settings, text], ensure_ascii=False).encode("utf-8")
     ).hexdigest()
     cache_path = TTS_CACHE_DIR / f"{cache_key}.wav"
     if cache_path.is_file():
@@ -1659,6 +1716,7 @@ def _sarvam_dialogue_audio(
             "model": model,
             "output_audio_codec": "wav",
             "speech_sample_rate": 22050,
+            **settings,
         },
         ensure_ascii=False,
     ).encode("utf-8")
@@ -1771,14 +1829,22 @@ def _prepare_speech_audio(
         for name, value in voice_profiles.items()
         if isinstance(name, str) and isinstance(value, str)
     } if isinstance(voice_profiles, dict) else {}
+    raw_voice_settings = project.get("script", {}).get("voice_settings", {})
+    settings_map = {
+        str(name).casefold(): _normalize_sarvam_voice_settings(value)
+        for name, value in raw_voice_settings.items()
+        if isinstance(name, str)
+    } if isinstance(raw_voice_settings, dict) else {}
     for scene_index, scene in enumerate(props["scenes"]):
         prepared_lines = []
         for line_index, line in enumerate(scene.get("dialogue", [])):
             speaker_override = voice_map.get(str(line["speaker"]).casefold())
+            line_settings = settings_map.get(str(line["speaker"]).casefold())
             audio_data, duration = _sarvam_dialogue_audio(
                 line["text"],
                 project["language_code"],
                 speaker_override,
+                line_settings,
             )
             filename = f"scene_{scene_index + 1}_line_{line_index + 1}.wav"
             public_audio_dir.mkdir(parents=True, exist_ok=True)
@@ -1833,10 +1899,12 @@ def _prepare_speech_audio(
                 words_per_second,
             )
             narrator_speaker = voice_map.get("narrator") if isinstance(voice_map, dict) else None
+            narrator_settings = settings_map.get("narrator")
             audio_data, narration_duration = _sarvam_dialogue_audio(
                 narration_text,
                 project["language_code"],
                 narrator_speaker,
+                narrator_settings,
             )
             filename = f"scene_{scene_index + 1}_narration.wav"
             audio_root.mkdir(parents=True, exist_ok=True)
@@ -2134,7 +2202,7 @@ def _save_edited_script(project_id: str, payload: object) -> dict:
     if not isinstance(payload, dict):
         raise ValueError("Script update must be a JSON object.")
     script = validate_script(payload.get("script"), project["language_code"])
-    for key in ("reference_profile", "background_music", "background_music_volume"):
+    for key in ("reference_profile", "background_music", "background_music_volume", "voice_settings"):
         if key in project["script"]:
             script[key] = project["script"][key]
     _update_project_script(project_id, script)
