@@ -803,6 +803,43 @@ class ProjectPersistenceTests(unittest.TestCase):
         self.assertNotIn("groq-test-secret", body)
         self.assertNotIn("sarvam-test-secret", body)
 
+    def test_render_preflight_blocks_missing_sarvam_key_and_warns_if_media_tools_are_missing(self):
+        project_id = self.create_project()
+        with studio._connect() as connection:
+            connection.execute("UPDATE projects SET status='approved' WHERE id=?", (project_id,))
+        project = studio.get_project(project_id)
+        renderer_dir = Path(self.temporary.name) / "renderer"
+        (renderer_dir / "node_modules" / "@remotion" / "renderer").mkdir(parents=True)
+        with (
+            patch.object(studio, "_configuration", return_value={}),
+            patch.object(studio, "_render_props", return_value={}),
+            patch.object(studio.shutil, "which", side_effect=lambda name: "node.exe" if name == "node" else None),
+            patch.object(studio, "RENDERER_DIR", renderer_dir),
+        ):
+            report = studio._render_preflight(project)
+        checks = {item["id"]: item for item in report["checks"]}
+        self.assertFalse(report["ok"])
+        self.assertFalse(checks["sarvam_voice"]["ok"])
+        self.assertFalse(checks["media_tools"]["blocking"])
+        self.assertTrue(report["blockers"])
+
+    def test_render_preflight_accepts_valid_local_voice_and_asset_settings(self):
+        project_id = self.create_project()
+        with studio._connect() as connection:
+            connection.execute("UPDATE projects SET status='approved' WHERE id=?", (project_id,))
+        project = studio.get_project(project_id)
+        renderer_dir = Path(self.temporary.name) / "renderer"
+        (renderer_dir / "node_modules" / "@remotion" / "renderer").mkdir(parents=True)
+        with (
+            patch.object(studio, "_sarvam_settings", return_value=("local-test-key", "bulbul:v4-flash", "en-IN", "simran_en_customer")),
+            patch.object(studio, "_render_props", return_value={}),
+            patch.object(studio.shutil, "which", side_effect=lambda name: f"/tools/{name}" if name in {"node", "ffmpeg", "ffprobe"} else None),
+            patch.object(studio, "RENDERER_DIR", renderer_dir),
+        ):
+            report = studio._render_preflight(project)
+        self.assertTrue(report["ok"])
+        self.assertFalse(report["blockers"])
+        self.assertTrue(next(item for item in report["checks"] if item["id"] == "assets")["ok"])
     def test_saves_and_reopens_a_project(self):
         payload = studio.normalize_generation_payload(generation_payload())
         result = studio._validate_generation_result(valid_generation_result(), "en")

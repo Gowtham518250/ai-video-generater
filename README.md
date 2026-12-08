@@ -75,7 +75,7 @@ The server intentionally binds to localhost only.
 6. Optionally upload an MP3/WAV background music bed.
 7. Optionally attach a per-scene MP3/WAV sound effect or ambience clip, and set its start offset and volume.
 8. For 3D projects, optionally upload a self-contained GLB once into the shared character library, then assign it to matching characters in any project. Embedded clips with matching names can drive scene movement.
-9. Optionally upload an edited MP4 reference. FFmpeg measures dimensions, duration, frame rate, shot changes, cut pace and audio silence. Groq vision inspects up to three sampled frames and infers a broad reusable editing profile.
+9. Optionally upload an edited MP4 reference. FFmpeg measures dimensions, duration, frame rate, shot changes, cut pace and audio silence. Groq vision inspects up to 12 representative frames across detected shots and infers a broad reusable editing profile.
 10. Review and reorder scenes in the frame-based scene timeline.
 11. Optionally import an MP4 clip or MP3/WAV effect into an individual scene. FFprobe records duration, dimensions, frame rate and stream availability; expand **Clip timing, playback and audio mix** to trim source ranges, change playback speed, choose cover/contain framing, enable optional source-video audio, and set fade/volume controls. Imported audio also ducks the music bed while it plays.
 12. Save and approve the screenplay, then render it with Remotion.
@@ -106,7 +106,7 @@ The timeline UI supports drag-and-drop and button-based scene reordering, and di
 
 Projects, jobs, reference profiles, render records and the shared character-model library index are stored in `data\\studio.sqlite3`. Uploaded assets, shared GLB files, per-project audio/video files, cached TTS files and rendered MP4s are stored beneath `data\\` and the Remotion `renderer/public\\` asset folder. These directories are excluded from version control.
 
-The app is designed for localhost use and uses a per-session local request token. Do not expose the local server to a public network without adding authentication, authorization, TLS, rate limiting and a proper deployment architecture.
+The app is designed for localhost use and uses a per-session local request token. Before rendering, use **Check local setup** to validate Node.js, Remotion dependencies, Sarvam speaker configuration, the editing plan and local media assets. FFmpeg/FFprobe are reported as optional warnings because they are needed for full output QA and reference analysis. Do not expose the local server to a public network without adding authentication, authorization, TLS, rate limiting and a proper deployment architecture.
 
 ## Validation
 

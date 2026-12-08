@@ -211,9 +211,11 @@
           </div>
           <p class="render-explainer">This creates animation from the screenplay using code. It does not call an AI video-generation service.</p>
           <div class="render-action-row">
+            <button id="render-preflight" class="button button-secondary" type="button" disabled>Check local setup</button>
             <button id="render-video" class="button button-primary" type="button" disabled>▶ Render video</button>
             <span id="render-approval-hint" class="field-hint">Approve the script before rendering.</span>
           </div>
+          <div id="render-preflight-report" class="preflight-report" aria-live="polite" hidden></div>
           <div id="project-renders" class="render-list"></div>
           <div id="editor-message" class="notice" role="status" hidden></div>
         </section>

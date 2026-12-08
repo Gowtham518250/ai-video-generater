@@ -599,3 +599,32 @@ button.timeline-segment:hover { border-color: var(--accent); color: var(--text);
 
 
 .job-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+
+
+.preflight-report {
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+}
+.preflight-heading { display: block; margin-bottom: 10px; font-size: 13px; }
+.preflight-ready { color: var(--success, #54b987); }
+.preflight-blocked { color: var(--danger, #e17474); }
+.preflight-check-list { display: grid; gap: 7px; }
+.preflight-check {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr);
+  align-items: start;
+  gap: 9px;
+  padding: 8px 9px;
+  border-radius: 8px;
+  background: rgba(255,255,255,.025);
+}
+.preflight-state { font-size: 9px; font-weight: 800; letter-spacing: .06em; }
+.preflight-pass .preflight-state { color: var(--success, #54b987); }
+.preflight-fail .preflight-state { color: var(--danger, #e17474); }
+.preflight-warn .preflight-state { color: var(--warning, #d9a34a); }
+.preflight-check-copy > strong { font-size: 11px; }
+.preflight-check-copy > p { margin: 3px 0 0; }
+.preflight-note { margin: 10px 0 0; color: var(--text-soft); font-size: 10px; line-height: 1.5; }

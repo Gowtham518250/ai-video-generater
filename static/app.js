@@ -1045,6 +1045,8 @@
     $("#approve-script").textContent = project.status === "approved" ? "Approved ✓" : "Approve script";
     $("#approve-script").classList.toggle("button-approved", project.status === "approved");
     $("#render-video").disabled = project.status !== "approved";
+    $("#render-preflight").disabled = project.status !== "approved";
+    $("#render-preflight-report").hidden = true;
     updateRenderHint();
     renderConcepts(project);
     const scenes = $("#scene-list");
@@ -1224,6 +1226,40 @@
     }
   }
 
+  async function runRenderPreflight() {
+    if (!state.project?.id) throw new Error("Open a project before running the render check.");
+    const button = $("#render-preflight");
+    const report = $("#render-preflight-report");
+    button.disabled = true;
+    button.textContent = "Checking…";
+    report.hidden = false;
+    report.replaceChildren(node("p", "field-hint", "Checking local tools, voice settings and project assets…"));
+    try {
+      const result = await api(`/api/projects/${encodeURIComponent(state.project.id)}/preflight`);
+      report.replaceChildren();
+      report.append(node("strong", result.ok ? "preflight-heading preflight-ready" : "preflight-heading preflight-blocked", result.ok ? "Ready to start a local render" : "Fix the blocking items before rendering"));
+      const list = node("div", "preflight-check-list");
+      for (const check of result.checks || []) {
+        const stateLabel = check.ok ? "PASS" : check.blocking ? "BLOCK" : "WARN";
+        const row = node("div", check.ok ? "preflight-check preflight-pass" : check.blocking ? "preflight-check preflight-fail" : "preflight-check preflight-warn");
+        const copy = node("div", "preflight-check-copy");
+        copy.append(node("strong", "", check.label), node("p", "field-hint", check.detail));
+        row.append(node("span", "preflight-state", stateLabel), copy);
+        list.append(row);
+      }
+      report.append(list, node("p", "preflight-note", result.note || ""));
+      if (!result.ok) showEditorMessage("Local render preflight found blocking issues. Fix them before rendering.", "error");
+      else if ((result.warnings || []).length) showEditorMessage("Preflight passed with optional warnings.", "success");
+      else showEditorMessage("Local render preflight passed.", "success");
+      return result;
+    } catch (error) {
+      report.replaceChildren(node("p", "video-error", error.message));
+      throw error;
+    } finally {
+      button.disabled = !state.project || state.project.status !== "approved";
+      button.textContent = "Check local setup";
+    }
+  }
   async function startRender() {
     if (!state.project) throw new Error("Open a project before rendering.");
     if (state.project.status !== "approved") throw new Error("Approve the current script before rendering.");
@@ -1766,6 +1802,13 @@
         $("#project-editor").scrollIntoView({ behavior: "smooth", block: "start" });
       } catch (error) {
         showToast(error.message, "error");
+      }
+    });
+    $("#render-preflight").addEventListener("click", async () => {
+      try {
+        await runRenderPreflight();
+      } catch (error) {
+        showEditorMessage(error.message, "error");
       }
     });
     $("#render-video").addEventListener("click", async () => {
