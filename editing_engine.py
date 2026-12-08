@@ -37,6 +37,31 @@ def _scene_text(scene: dict[str, Any]) -> str:
 
 
 def _emotion(scene: dict[str, Any], source: str) -> str:
+    explicit_tone = scene.get("emotional_tone", "neutral")
+    tone_map = {
+        "comedic": "comedic",
+        "action": "action",
+        "suspense": "suspense",
+        "emotional": "emotional",
+        "informative": "informative",
+        "curious": "suspense",
+        "excited": "action",
+        "serious": "informative",
+    }
+    if explicit_tone in tone_map:
+        return tone_map[explicit_tone]
+    intent_map = {
+        "hook": "suspense",
+        "explanation": "informative",
+        "action": "action",
+        "reveal": "suspense",
+        "emotional": "emotional",
+        "comedy": "comedic",
+        "ending": "emotional",
+    }
+    explicit_intent = scene.get("editing_intent", "neutral")
+    if explicit_intent in intent_map:
+        return intent_map[explicit_intent]
     emotions = " ".join(
         str(line.get("emotion", "")).lower()
         for line in scene.get("dialogue", [])
@@ -57,6 +82,9 @@ def _emotion(scene: dict[str, Any], source: str) -> str:
 
 
 def _shot_type(scene: dict[str, Any], source: str, emotion: str) -> str:
+    preferred = scene.get("shot_preference", "auto")
+    if preferred in {"wide", "medium", "close_up", "insert"}:
+        return preferred
     camera = str(scene.get("camera", "")).lower()
     if _DETAIL.search(source) or re.search(r"\b(insert|detail|macro)\b", camera):
         return "insert"
@@ -69,7 +97,25 @@ def _shot_type(scene: dict[str, Any], source: str, emotion: str) -> str:
     return "medium"
 
 
-def _camera_motion(emotion: str, source: str, style: str, index: int, shot: str) -> tuple[str, float]:
+def _camera_motion(
+    emotion: str,
+    source: str,
+    style: str,
+    index: int,
+    shot: str,
+    preferred: str = "auto",
+) -> tuple[str, float]:
+    preferred_zoom = {
+        "static": 1.0,
+        "slow_push_in": 1.1,
+        "push_in": 1.15,
+        "pull_out": 1.08,
+        "pan_left": 1.04,
+        "pan_right": 1.04,
+        "tracking": 1.1,
+    }
+    if preferred in preferred_zoom:
+        return preferred, preferred_zoom[preferred]
     if style == "cinematic_documentary" and emotion == "informative":
         return "static", 1.0
     if style == "clean_explainer":
@@ -101,7 +147,9 @@ def _camera_motion(emotion: str, source: str, style: str, index: int, shot: str)
     return "static", 1.0
 
 
-def _transition(emotion: str, index: int, style: str) -> str:
+def _transition(emotion: str, index: int, style: str, preferred: str = "auto") -> str:
+    if preferred in {"cut", "fade", "whip"}:
+        return preferred
     if index == 0:
         return "fade"
     if emotion == "action" and style in {"dynamic_social", "cinematic_story"}:
@@ -143,27 +191,33 @@ def build_editing_plan(
         duration_frames = max(1, math.ceil(duration * fps))
         source = _scene_text(scene)
         emotion = _emotion(scene, source)
+        shot_preference = scene.get("shot_preference", "auto")
+        camera_preference = scene.get("camera_preference", "auto")
+        transition_preference = scene.get("transition_preference", "auto")
         shot = _shot_type(scene, source, emotion)
-        motion, zoom = _camera_motion(emotion, source, style, index, shot)
-        transition = _transition(emotion, index, style)
+        motion, zoom = _camera_motion(
+            emotion, source, style, index, shot, camera_preference
+        )
+        transition = _transition(emotion, index, style, transition_preference)
 
         # Reference style is a bounded influence, never an unconditional effect script.
         profile = reference_profile if isinstance(reference_profile, dict) else {}
         shot_bias = profile.get("shot_bias")
         camera_bias = profile.get("camera_bias")
         transition_bias = profile.get("transition_bias")
-        if shot == "medium" and shot_bias == "wide" and _WIDE.search(source):
-            shot = "wide"
-        elif shot == "medium" and shot_bias == "close_up" and emotion in {"comedic", "emotional", "suspense"}:
-            shot = "close_up"
-        if emotion not in {"action", "comedic"}:
+        if shot_preference == "auto":
+            if shot == "medium" and shot_bias == "wide" and _WIDE.search(source):
+                shot = "wide"
+            elif shot == "medium" and shot_bias == "close_up" and emotion in {"comedic", "emotional", "suspense"}:
+                shot = "close_up"
+        if camera_preference == "auto" and emotion not in {"action", "comedic"}:
             if camera_bias == "static" and emotion in {"informative", "neutral"}:
                 motion, zoom = "static", 1.0
             elif camera_bias == "slow_push" and emotion in {"informative", "emotional", "neutral"}:
                 motion, zoom = "slow_push_in", min(1.12, max(1.05, zoom))
             elif camera_bias == "dynamic" and emotion in {"emotional", "suspense"}:
                 motion, zoom = "push_in", min(1.18, max(1.08, zoom))
-        if index > 0 and emotion != "action":
+        if transition_preference == "auto" and index > 0 and emotion != "action":
             if transition_bias == "cut":
                 transition = "cut"
             elif transition_bias == "fade":
