@@ -247,7 +247,7 @@ function motionForCharacter(cues, name, time) {
     raw_progress: rawProgress,
     progress,
     blend,
-    intensity: clamp(Number(cue.intensity) || 1, 0.2, 2) * blend,
+    intensity: clamp(Number(cue.intensity ?? 1), 0.2, 2) * blend,
     synchronized: cue.character === "all" || cue.action === "dance",
   };
 }
@@ -457,7 +457,7 @@ function EnvironmentDecor2D({ scene, time }) {
 
 function StickFigure({ name, index, count, time, motion, speaking, mouthStrength }) {
   const action = motion?.action || "idle";
-  const intensity = clamp(Number(motion?.intensity) || 1, 0.2, 2);
+  const intensity = clamp(Number(motion?.intensity ?? 1), 0, 2);
   const phase = motion?.synchronized ? 0 : index * 1.7;
   const cycle = time * (action === "run" ? 9 : 5) + phase;
   const stride = action === "walk" || action === "run" || action === "dance" || action === "fight"
@@ -711,7 +711,10 @@ function ImportedCharacter3D({ modelFile, position, rotation, time, motionAction
   useFrame(() => {
     if (animationClip) {
       const duration = Math.max(0.001, animationClip.duration);
-      const playbackTime = Math.max(0, time) * clamp(Number(motionIntensity) || 1, 0.2, 2);
+      const normalizedIntensity = Number.isFinite(Number(motionIntensity))
+        ? clamp(Number(motionIntensity), 0, 2)
+        : 1;
+      const playbackTime = Math.max(0, time) * normalizedIntensity;
       mixer.setTime(((playbackTime % duration) + duration) % duration);
     }
   });
@@ -734,7 +737,7 @@ function Character3D({
   mouthStrength,
   modelFile,
 }) {
-  const intensity = clamp(Number(motion?.intensity) || 1, 0.2, 2);
+  const intensity = clamp(Number(motion?.intensity ?? 1), 0, 2);
   const normalizedName = String(name || "").toLowerCase();
   const isPanda = /panda|pappu/.test(normalizedName);
   const isTiger = /tiger|seth/.test(normalizedName);
