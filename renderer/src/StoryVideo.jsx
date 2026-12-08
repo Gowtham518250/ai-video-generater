@@ -178,6 +178,11 @@ function timedMotionCues(scene, audioCues, duration) {
     : inferMotionCues(scene);
   const dialogueCues = audioCues.filter((cue) => !cue.is_narration);
   return cues.map((cue, index) => {
+    if (Number.isFinite(cue.start_seconds) && Number.isFinite(cue.duration_seconds)) {
+      const start = clamp(cue.start_seconds, 0, duration);
+      const end = clamp(start + cue.duration_seconds, start, duration);
+      return { ...cue, start_seconds: start, end_seconds: end };
+    }
     const dialogueIndex = Number.isInteger(cue.dialogue_index)
       ? cue.dialogue_index
       : dialogueCues.length
@@ -203,9 +208,21 @@ function timedMotionCues(scene, audioCues, duration) {
       start = index * segmentLength;
       end = index === cues.length - 1 ? duration : start + segmentLength;
     }
+    start = clamp(start, 0, duration);
+    end = clamp(end, 0, duration);
     if (end <= start) end = Math.min(duration, start + 0.25);
     return { ...cue, start_seconds: start, end_seconds: end };
   });
+}
+
+function easeMotionProgress(progress, easing = "ease_in_out") {
+  const value = clamp(progress, 0, 1);
+  if (easing === "linear") return value;
+  if (easing === "ease_in") return value * value;
+  if (easing === "ease_out") return 1 - (1 - value) * (1 - value);
+  return value < 0.5
+    ? 2 * value * value
+    : 1 - Math.pow(-2 * value + 2, 2) / 2;
 }
 
 function motionForCharacter(cues, name, time) {
@@ -217,13 +234,16 @@ function motionForCharacter(cues, name, time) {
     )
     .at(-1);
   if (!cue) return null;
+  const rawProgress = clamp(
+    (time - cue.start_seconds) / Math.max(0.001, cue.end_seconds - cue.start_seconds),
+    0,
+    1,
+  );
   return {
     ...cue,
-    progress: clamp(
-      (time - cue.start_seconds) / Math.max(0.001, cue.end_seconds - cue.start_seconds),
-      0,
-      1,
-    ),
+    raw_progress: rawProgress,
+    progress: easeMotionProgress(rawProgress, cue.easing),
+    intensity: clamp(Number(cue.intensity) || 1, 0.2, 2),
     synchronized: cue.character === "all" || cue.action === "dance",
   };
 }
