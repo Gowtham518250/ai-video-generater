@@ -762,6 +762,52 @@ class ProjectPersistenceTests(unittest.TestCase):
             render_props = studio._render_props(updated)
         self.assertEqual(render_props["reference_profile"]["camera_bias"], "slow_push")
 
+    def test_shared_character_model_can_be_reused_in_another_project(self):
+        first_project_id = self.create_project()
+        second_project_id = self.create_project()
+        asset_id = "b" * 32
+        relative_path = (
+            "studio-character-models/"
+            + studio.CHARACTER_LIBRARY_FOLDER
+            + "/"
+            + asset_id
+            + ".glb"
+        )
+        now = studio._utc_now()
+        with studio._connect() as connection:
+            connection.execute(
+                "INSERT INTO character_model_library "
+                "(id,display_name,relative_path,metadata_json,created_at,updated_at) "
+                "VALUES (?,?,?,?,?,?)",
+                (
+                    asset_id,
+                    "Mira rig",
+                    relative_path,
+                    json.dumps({"mesh_count": 1, "animation_count": 3}),
+                    now,
+                    now,
+                ),
+            )
+        renderer_dir = Path(self.temporary.name) / "renderer"
+        model_path = renderer_dir / "public" / relative_path
+        model_path.parent.mkdir(parents=True, exist_ok=True)
+        model_path.write_bytes(b"glTF-test-model")
+
+        with patch.object(studio, "RENDERER_DIR", renderer_dir):
+            first = studio._assign_character_model_to_project(
+                first_project_id, "Mira", asset_id
+            )
+            second = studio._assign_character_model_to_project(
+                second_project_id, "Mira", asset_id
+            )
+            props = studio._render_props(second)
+
+        self.assertEqual(first["script"]["character_models"]["Mira"], relative_path)
+        self.assertEqual(second["script"]["character_models"]["Mira"], relative_path)
+        self.assertEqual(props["character_models"]["Mira"], relative_path)
+        self.assertEqual(second["character_library"][0]["id"], asset_id)
+        self.assertEqual(second["character_library"][0]["metadata"]["animation_count"], 3)
+
     def test_render_props_validates_and_returns_background_music(self):
         project_id = self.create_project()
         project = studio.get_project(project_id)
