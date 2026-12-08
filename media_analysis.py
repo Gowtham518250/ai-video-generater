@@ -273,6 +273,46 @@ def analyze_reference_video(path: str | Path) -> dict[str, Any]:
     }
 
 
+def _extract_audio_waveform(path: str | Path, duration_seconds: float, max_bins: int = 48) -> list[float]:
+    """Extract a compact RMS waveform; only the first five minutes are sampled."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        return []
+    import array
+    import sys
+    sample_duration = min(max(0.0, float(duration_seconds)), 300.0)
+    if sample_duration <= 0:
+        return []
+    try:
+        result = subprocess.run(
+            [
+                ffmpeg, "-hide_banner", "-loglevel", "error", "-i", str(Path(path).resolve()),
+                "-map", "0:a:0", "-vn", "-t", f"{sample_duration:.3f}",
+                "-ac", "1", "-ar", "4000", "-f", "s16le", "pipe:1",
+            ],
+            capture_output=True, timeout=90, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    if result.returncode != 0 or len(result.stdout) < 2:
+        return []
+    pcm = array.array("h")
+    pcm.frombytes(result.stdout[:len(result.stdout) - (len(result.stdout) % 2)])
+    if sys.byteorder != "little":
+        pcm.byteswap()
+    if not pcm:
+        return []
+    bin_count = min(max_bins, len(pcm))
+    rms_values = []
+    for index in range(bin_count):
+        start = index * len(pcm) // bin_count
+        end = max(start + 1, (index + 1) * len(pcm) // bin_count)
+        energy = sum(float(sample) * float(sample) for sample in pcm[start:end]) / (end - start)
+        rms_values.append(math.sqrt(energy))
+    peak = max(rms_values) if rms_values else 0.0
+    if peak <= 0:
+        return [0.0] * len(rms_values)
+    return [round(min(1.0, max(0.0, value / peak)), 3) for value in rms_values]
 def probe_media_asset(path: str | Path) -> dict[str, Any]:
     """Read imported audio/video metadata with FFprobe without loading the media into memory."""
     media_path = Path(path).resolve()
@@ -301,8 +341,11 @@ def probe_media_asset(path: str | Path) -> dict[str, Any]:
     if duration is None or duration <= 0:
         raise MediaAnalysisError("The imported media duration could not be determined.")
     fps = (_ratio(video.get("avg_frame_rate")) or _ratio(video.get("r_frame_rate"))) if video else None
+    waveform_samples = _extract_audio_waveform(media_path, duration) if audio else []
     return {
         "duration_seconds": round(duration, 3),
+        "waveform_samples": waveform_samples,
+        "waveform_duration_seconds": round(min(duration, 300.0), 3) if waveform_samples else 0.0,
         "width": int(video.get("width") or 0) if video else None,
         "height": int(video.get("height") or 0) if video else None,
         "fps": round(fps, 3) if fps else None,

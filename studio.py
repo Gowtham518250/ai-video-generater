@@ -863,6 +863,17 @@ def validate_script(script: object, language_code: str) -> dict:
                 raise StudioError(f"Scene {index + 1} imported MP4 does not contain a video stream.")
             if required_stream == "audio" and not has_audio:
                 raise StudioError(f"Scene {index + 1} imported audio does not contain an audio stream.")
+            raw_waveform = raw.get("waveform_samples", [])
+            if not isinstance(raw_waveform, list) or len(raw_waveform) > 48:
+                raise StudioError(f"Scene {index + 1} {label} waveform must contain at most 48 samples.")
+            waveform = []
+            for sample in raw_waveform:
+                if isinstance(sample, bool) or not isinstance(sample, (int, float)) or not math.isfinite(sample) or not 0 <= sample <= 1:
+                    raise StudioError(f"Scene {index + 1} {label} waveform contains an invalid sample.")
+                waveform.append(round(float(sample), 3))
+            waveform_duration = raw.get("waveform_duration_seconds", 0.0)
+            if isinstance(waveform_duration, bool) or not isinstance(waveform_duration, (int, float)) or not math.isfinite(waveform_duration) or not 0 <= waveform_duration <= raw_duration:
+                raise StudioError(f"Scene {index + 1} {label} waveform duration is invalid.")
             width, height, fps_value = raw.get("width"), raw.get("height"), raw.get("fps")
             if required_stream == "video" and (
                 isinstance(width, bool) or not isinstance(width, int) or width <= 0
@@ -883,6 +894,8 @@ def validate_script(script: object, language_code: str) -> dict:
                 "has_audio": has_audio,
                 "video_codec": _required_text(raw.get("video_codec") or "unknown", f"scene {index + 1} video codec", 40),
                 "audio_codec": _required_text(raw.get("audio_codec") or "unknown", f"scene {index + 1} audio codec", 40),
+                "waveform_samples": waveform,
+                "waveform_duration_seconds": round(float(waveform_duration), 3),
             }
 
         source_video_metadata = clean_media_metadata(scene.get("source_video_metadata"), "video", "video")

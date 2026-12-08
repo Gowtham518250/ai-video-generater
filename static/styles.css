@@ -628,3 +628,39 @@ button.timeline-segment:hover { border-color: var(--accent); color: var(--text);
 .preflight-check-copy > strong { font-size: 11px; }
 .preflight-check-copy > p { margin: 3px 0 0; }
 .preflight-note { margin: 10px 0 0; color: var(--text-soft); font-size: 10px; line-height: 1.5; }
+
+
+.timeline-segment.timeline-has-waveform {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 3px;
+  padding: 4px 5px 3px;
+  white-space: normal;
+  text-overflow: clip;
+}
+.timeline-segment-label {
+  display: block;
+  overflow: hidden;
+  font-size: 7px;
+  line-height: 1.1;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.timeline-waveform {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  width: 100%;
+  height: 20px;
+  min-height: 20px;
+  overflow: hidden;
+  pointer-events: none;
+}
+.timeline-wave-bar {
+  flex: 1 1 0;
+  min-width: 1px;
+  max-width: 3px;
+  border-radius: 2px;
+  background: currentColor;
+}

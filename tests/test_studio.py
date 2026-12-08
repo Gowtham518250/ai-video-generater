@@ -1181,6 +1181,7 @@ class ImportedMediaUploadProbeTests(unittest.TestCase):
             with (
                 patch.object(media_analysis, "_binary", return_value="ffprobe"),
                 patch.object(media_analysis, "_run", return_value=subprocess.CompletedProcess([], 0, json.dumps(payload), "")),
+                patch.object(media_analysis, "_extract_audio_waveform", return_value=[]),
             ):
                 metadata = probe_media_asset(media.name)
         self.assertEqual(metadata["duration_seconds"], 12.5)
@@ -1319,6 +1320,36 @@ class AIJobControlTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Only failed or cancelled"):
                 studio._retry_job(job["id"])
 
+
+
+class ImportedAudioWaveformTests(unittest.TestCase):
+    def test_extract_waveform_returns_bounded_normalized_bins(self):
+        from media_analysis import _extract_audio_waveform
+        import array
+        import subprocess
+        pcm = array.array("h", [0, 1000, 2000, 4000, 8000, 12000, 16000, 22000] * 100)
+        raw = pcm.tobytes()
+        fake = subprocess.CompletedProcess([], 0, raw, b"")
+        with patch("media_analysis.shutil.which", return_value="ffmpeg"), patch("media_analysis.subprocess.run", return_value=fake):
+            samples = _extract_audio_waveform("sample.wav", 12.0)
+        self.assertEqual(len(samples), 48)
+        self.assertTrue(all(0 <= sample <= 1 for sample in samples))
+        self.assertGreater(max(samples), 0.99)
+
+    def test_probe_media_asset_keeps_waveform_optional_when_ffmpeg_is_missing(self):
+        from media_analysis import probe_media_asset
+        import media_analysis
+        import subprocess
+        payload = {"format": {"duration": "12.5"}, "streams": [{"codec_type": "audio", "codec_name": "aac"}]}
+        with tempfile.NamedTemporaryFile(suffix=".mp3") as media:
+            with (
+                patch.object(media_analysis, "_binary", return_value="ffprobe"),
+                patch.object(media_analysis, "_run", return_value=subprocess.CompletedProcess([], 0, json.dumps(payload), "")),
+                patch.object(media_analysis.shutil, "which", return_value=None),
+            ):
+                metadata = probe_media_asset(media.name)
+        self.assertEqual(metadata["waveform_samples"], [])
+        self.assertEqual(metadata["waveform_duration_seconds"], 0.0)
 
 if __name__ == "__main__":
     unittest.main()

@@ -106,7 +106,7 @@ The timeline UI supports drag-and-drop and button-based scene reordering, and di
 
 Projects, jobs, reference profiles, render records and the shared character-model library index are stored in `data\\studio.sqlite3`. Uploaded assets, shared GLB files, per-project audio/video files, cached TTS files and rendered MP4s are stored beneath `data\\` and the Remotion `renderer/public\\` asset folder. These directories are excluded from version control.
 
-The app is designed for localhost use and uses a per-session local request token. Before rendering, use **Check local setup** to validate Node.js, Remotion dependencies, Sarvam speaker configuration, the editing plan and local media assets. FFmpeg/FFprobe are reported as optional warnings because they are needed for full output QA and reference analysis. Do not expose the local server to a public network without adding authentication, authorization, TLS, rate limiting and a proper deployment architecture.
+The app is designed for localhost use and uses a per-session local request token. Before rendering, use **Check local setup** to validate Node.js, Remotion dependencies, Sarvam speaker configuration, the editing plan and local media assets. FFmpeg/FFprobe are reported as optional warnings because they are needed for full output QA and reference analysis. If FFmpeg is also available during clip import, the timeline stores up to 48 normalized waveform samples (the first five minutes) for each audio-bearing imported file. Do not expose the local server to a public network without adding authentication, authorization, TLS, rate limiting and a proper deployment architecture.
 
 ## Validation
 

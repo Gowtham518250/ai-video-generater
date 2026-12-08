@@ -452,6 +452,8 @@
         source_video: original?.source_video || null,
         source_video_trim_in_seconds: original?.source_video_trim_in_seconds ?? 0,
         source_video_trim_out_seconds: original?.source_video_trim_out_seconds ?? null,
+        source_video_metadata: original?.source_video_metadata || null,
+        source_audio_metadata: original?.source_audio_metadata || null,
       };
     });
   }
@@ -502,6 +504,26 @@
         segment.dataset.timelineSceneId = scene.id;
         segment.style.flexGrow = String(Math.max(0.1, Number(scene.duration_seconds) || 0.1));
         segment.title = `${scene.title} · ${formatDuration(scene.duration_seconds)}`;
+        const waveform = track.id === "source"
+          ? scene.source_video_metadata?.waveform_samples
+          : track.id === "sfx"
+            ? scene.source_audio_metadata?.waveform_samples
+            : null;
+        if ((track.id === "source" || track.id === "sfx") && Array.isArray(waveform) && waveform.length) {
+          const label = node("span", "timeline-segment-label", track.id === "source" ? "MP4 audio" : "SFX waveform");
+          const wave = node("span", "timeline-waveform");
+          wave.setAttribute("aria-hidden", "true");
+          for (const sample of waveform) {
+            const bar = node("span", "timeline-wave-bar");
+            const amplitude = Math.max(0, Math.min(1, Number(sample) || 0));
+            bar.style.height = `${Math.max(8, Math.round(amplitude * 100))}%`;
+            bar.style.opacity = String(0.2 + amplitude * 0.8);
+            wave.append(bar);
+          }
+          segment.classList.add("timeline-has-waveform");
+          segment.replaceChildren(label, wave);
+          segment.setAttribute("aria-label", `${track.label}, ${scene.title}, audio waveform preview`);
+        }
         lane.append(segment);
       }
       row.append(lane);
