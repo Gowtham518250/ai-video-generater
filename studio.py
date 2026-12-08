@@ -3084,7 +3084,7 @@ def _validate_glb_file(path: Path, expected_size: int) -> dict:
         if content_type not in {"model/gltf-binary", "application/octet-stream"}:
             self._error(415, "Upload a binary glTF .glb character model.")
             return
-        relative_folder = "studio-character-models/" + project_id
+        relative_folder = "studio-character-models/" + CHARACTER_LIBRARY_FOLDER
         public_root = (RENDERER_DIR / "public").resolve()
         folder = (public_root / relative_folder).resolve()
         if not folder.is_relative_to(public_root):
@@ -3104,11 +3104,27 @@ def _validate_glb_file(path: Path, expected_size: int) -> dict:
                         header.extend(chunk[: 12 - len(header)])
                     output.write(chunk)
                     remaining -= len(chunk)
-            _validate_glb_file(temporary, length)
+            model_metadata = _validate_glb_file(temporary, length)
             model_id = uuid.uuid4().hex
             filename = model_id + ".glb"
             destination = folder / filename
             temporary.replace(destination)
+            relative_path = relative_folder + "/" + filename
+            now = _utc_now()
+            with _connect() as connection:
+                connection.execute(
+                    "INSERT INTO character_model_library "
+                    "(id,display_name,relative_path,metadata_json,created_at,updated_at) "
+                    "VALUES (?,?,?,?,?,?)",
+                    (
+                        model_id,
+                        character_name.strip(),
+                        relative_path,
+                        json.dumps(model_metadata, ensure_ascii=False),
+                        now,
+                        now,
+                    ),
+                )
             matching_name = next(
                 name
                 for scene in project["script"]["scenes"]
@@ -3118,7 +3134,7 @@ def _validate_glb_file(path: Path, expected_size: int) -> dict:
             models = project["script"].get("character_models", {})
             if not isinstance(models, dict):
                 models = {}
-            models[matching_name] = relative_folder + "/" + filename
+            models[matching_name] = relative_path
             project["script"]["character_models"] = models
             _update_project_script(project_id, project["script"])
             self._json(200, get_project(project_id))
@@ -3143,6 +3159,22 @@ def _validate_glb_file(path: Path, expected_size: int) -> dict:
                 and reference_segments[5] == "model"
             ):
                 self._upload_character_model(reference_segments[2], reference_segments[4])
+                return
+            if (
+                len(reference_segments) == 7
+                and reference_segments[:2] == ["api", "projects"]
+                and reference_segments[3] == "characters"
+                and reference_segments[5:] == ["model", "assign"]
+            ):
+                assignment_payload = _read_json_body(self)
+                if not isinstance(assignment_payload, dict):
+                    raise ValueError("Character model assignment must be a JSON object.")
+                updated = _assign_character_model_to_project(
+                    reference_segments[2],
+                    reference_segments[4],
+                    assignment_payload.get("asset_id"),
+                )
+                self._json(200, updated)
                 return
             if (
                 len(reference_segments) == 4
