@@ -1236,8 +1236,23 @@ def initialize_db() -> None:
             );
             CREATE INDEX IF NOT EXISTS render_jobs_project_idx
                 ON render_jobs(project_id, created_at DESC);
+            CREATE TABLE IF NOT EXISTS reference_profiles (
+                project_id TEXT PRIMARY KEY,
+                relative_path TEXT NOT NULL,
+                status TEXT NOT NULL,
+                analysis_json TEXT,
+                profile_json TEXT,
+                error TEXT,
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY(project_id) REFERENCES projects(id)
+            );
             """
         )
+        render_columns = {
+            row["name"] for row in connection.execute("PRAGMA table_info(render_jobs)").fetchall()
+        }
+        if "qa_report_json" not in render_columns:
+            connection.execute("ALTER TABLE render_jobs ADD COLUMN qa_report_json TEXT")
         connection.execute(
             "UPDATE jobs SET status='failed', message='Interrupted by app restart', "
             "error='The local app restarted before this job completed.', updated_at=? "
@@ -1259,16 +1274,92 @@ def _project_from_row(row: sqlite3.Row) -> dict:
     return project
 
 
+def _get_reference_record(project_id: str) -> dict | None:
+    with _connect() as connection:
+        row = connection.execute(
+            "SELECT relative_path,status,analysis_json,profile_json,error,updated_at "
+            "FROM reference_profiles WHERE project_id=?",
+            (project_id,),
+        ).fetchone()
+    if not row:
+        return None
+    record = dict(row)
+    for source, destination in (("analysis_json", "analysis"), ("profile_json", "profile")):
+        raw = record.pop(source, None)
+        record[destination] = json.loads(raw) if raw else None
+    return record
+
+
+def _set_reference_record(
+    project_id: str,
+    relative_path: str,
+    status: str,
+    analysis: dict | None = None,
+    profile: dict | None = None,
+    error: str | None = None,
+) -> None:
+    with _connect() as connection:
+        connection.execute(
+            "INSERT INTO reference_profiles "
+            "(project_id,relative_path,status,analysis_json,profile_json,error,updated_at) "
+            "VALUES (?,?,?,?,?,?,?) ON CONFLICT(project_id) DO UPDATE SET "
+            "relative_path=excluded.relative_path,status=excluded.status,"
+            "analysis_json=excluded.analysis_json,profile_json=excluded.profile_json,"
+            "error=excluded.error,updated_at=excluded.updated_at",
+            (
+                project_id, relative_path, status,
+                json.dumps(analysis, ensure_ascii=False) if analysis is not None else None,
+                json.dumps(profile, ensure_ascii=False) if profile is not None else None,
+                error, _utc_now(),
+            ),
+        )
+
+
+def _analyze_reference_job(project_id: str, relative_path: str, on_progress=None) -> dict:
+    root = DATA_DIR.resolve()
+    media_path = (root / relative_path).resolve()
+    if not media_path.is_relative_to(root) or not media_path.is_file():
+        raise StudioError("Reference video asset is missing. Upload it again.")
+    try:
+        if on_progress:
+            on_progress("Inspecting metadata, scene cuts, pacing and audio")
+        report = analyze_reference_video(media_path)
+        frames = report.pop("frames", [])
+        if on_progress:
+            on_progress("Analyzing representative frames with Groq vision")
+        profile = _post_groq_vision(report, frames)
+        project = get_project(project_id)
+        if not project:
+            raise StudioError("Project no longer exists.")
+        script = project["script"]
+        script["reference_profile"] = profile
+        _update_project_script(project_id, script)
+        _set_reference_record(project_id, relative_path, "succeeded", report, profile)
+        return {"project_id": project_id, "reference_profile": profile}
+    except (MediaAnalysisError, StudioError) as exc:
+        _set_reference_record(project_id, relative_path, "failed", error=str(exc))
+        if isinstance(exc, StudioError):
+            raise
+        raise StudioError(str(exc)) from exc
+
+
 def get_project(project_id: str) -> dict | None:
     with _connect() as connection:
         row = connection.execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
-    return _project_from_row(row) if row else None
+    if not row:
+        return None
+    project = _project_from_row(row)
+    project["reference_analysis"] = _get_reference_record(project_id)
+    return project
 
 
 def _save_project(payload: dict, result: dict, project_id: str | None = None) -> str:
     project_id = project_id or uuid.uuid4().hex
     result["script"]["editing_plan"] = build_editing_plan(
-        result["script"]["scenes"], fps=30, style="cinematic_documentary"
+        result["script"]["scenes"],
+        fps=30,
+        style="cinematic_documentary",
+        reference_profile=result["script"].get("reference_profile"),
     )
     now = _utc_now()
     title = result["script"]["title"]
@@ -1320,7 +1411,10 @@ def _save_project(payload: dict, result: dict, project_id: str | None = None) ->
 
 def _update_project_script(project_id: str, script: dict, status: str = "script_ready") -> None:
     script["editing_plan"] = build_editing_plan(
-        script["scenes"], fps=30, style="cinematic_documentary"
+        script["scenes"],
+        fps=30,
+        style="cinematic_documentary",
+        reference_profile=script.get("reference_profile"),
     )
     with _connect() as connection:
         cursor = connection.execute(
