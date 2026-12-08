@@ -831,6 +831,7 @@ class ProjectPersistenceTests(unittest.TestCase):
         renderer_dir = Path(self.temporary.name) / "renderer"
         (renderer_dir / "node_modules" / "@remotion" / "renderer").mkdir(parents=True)
         with (
+            patch.object(studio, "_configuration", return_value={"SARVAM_API_KEY": "local-test-key"}),
             patch.object(studio, "_sarvam_settings", return_value=("local-test-key", "bulbul:v4-flash", "en-IN", "simran_en_customer")),
             patch.object(studio, "_render_props", return_value={}),
             patch.object(studio.shutil, "which", side_effect=lambda name: f"/tools/{name}" if name in {"node", "ffmpeg", "ffprobe"} else None),
