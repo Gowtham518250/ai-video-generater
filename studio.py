@@ -2018,6 +2018,55 @@ def _retry_render_job(render_id: str) -> str:
     return _create_render_job(render["project_id"])
 
 
+def _render_preflight(project: dict) -> dict:
+    checks = []
+
+    def add_check(check_id: str, label: str, ok: bool, detail: str, blocking: bool = True) -> None:
+        checks.append({"id": check_id, "label": label, "ok": bool(ok), "blocking": bool(blocking), "detail": detail[:500]})
+
+    approved = project.get("status") == "approved"
+    add_check("script_approved", "Screenplay approved", approved, "This project is approved for rendering." if approved else "Approve the current screenplay before rendering.")
+    scenes = project.get("script", {}).get("scenes", [])
+    scenes_ok = isinstance(scenes, list) and bool(scenes)
+    add_check("scenes_present", "Scenes available", scenes_ok, f"{len(scenes) if isinstance(scenes, list) else 0} scene(s) are available.")
+
+    node_path = shutil.which("node")
+    add_check("node", "Node.js installed", bool(node_path), f"Found {node_path}." if node_path else "Install Node.js 22 or later and reopen the terminal.")
+    renderer_installed = (RENDERER_DIR / "node_modules" / "@remotion" / "renderer").is_dir()
+    add_check("remotion", "Remotion dependencies installed", renderer_installed, "Renderer dependencies are installed." if renderer_installed else "Run npm install inside the renderer folder.")
+
+    configuration = _configuration()
+    if not configuration.get("SARVAM_API_KEY", "").strip():
+        add_check("sarvam_voice", "Sarvam voice configuration", False, "Add SARVAM_API_KEY to the local .env file. Rendering generates narration and dialogue audio.")
+    else:
+        try:
+            script = project.get("script", {})
+            raw_profiles = script.get("voice_profiles", {})
+            raw_settings = script.get("voice_settings", {})
+            voice_map = {str(name).casefold(): value for name, value in raw_profiles.items() if isinstance(name, str) and isinstance(value, str)} if isinstance(raw_profiles, dict) else {}
+            settings_map = {str(name).casefold(): _normalize_sarvam_voice_settings(value) for name, value in raw_settings.items() if isinstance(name, str)} if isinstance(raw_settings, dict) else {}
+            speakers = {str(line.get("speaker", "")).casefold() for scene in scenes if isinstance(scene, dict) for line in scene.get("dialogue", []) if isinstance(line, dict)}
+            speakers.add("narrator")
+            for speaker_name in sorted(speakers):
+                _sarvam_settings(project.get("language_code", "en"), voice_map.get(speaker_name))
+                _normalize_sarvam_voice_settings(settings_map.get(speaker_name))
+            add_check("sarvam_voice", "Sarvam voice configuration", True, "API key, language/model, speaker IDs and voice settings passed local validation. Live API access and remaining quota are not tested.")
+        except (StudioError, ValueError, TypeError) as exc:
+            add_check("sarvam_voice", "Sarvam voice configuration", False, str(exc))
+
+    try:
+        _render_props(project)
+        add_check("assets", "Timeline and media assets", True, "Editing plan, imported MP4/SFX, background music and assigned 3D model paths passed local validation.")
+    except (StudioError, ValueError, OSError, TypeError, KeyError) as exc:
+        add_check("assets", "Timeline and media assets", False, str(exc))
+
+    media_tools_ok = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
+    add_check("media_tools", "FFmpeg and FFprobe", media_tools_ok, "Both tools are available for output QA and reference analysis." if media_tools_ok else "Rendering may still work, but output QA/reference analysis will be limited. Install FFmpeg and FFprobe and add them to PATH.", blocking=False)
+    blockers = [item["detail"] for item in checks if item["blocking"] and not item["ok"]]
+    warnings = [item["detail"] for item in checks if not item["blocking"] and not item["ok"]]
+    return {"ok": not blockers, "project_id": project.get("id"), "project_title": project.get("title"), "checks": checks, "blockers": blockers, "warnings": warnings, "note": "This checks local configuration and asset paths only. It does not contact Groq/Sarvam, verify API quota, or perform a test render."}
+
+
 def _create_render_job(project_id: str) -> str:
     project = get_project(project_id)
     if not project:
@@ -2026,6 +2075,9 @@ def _create_render_job(project_id: str) -> str:
         raise ValueError("Approve the current script before rendering its video.")
     if not project["script"]["scenes"]:
         raise ValueError("The approved script has no scenes to render.")
+    preflight = _render_preflight(project)
+    if not preflight["ok"]:
+        raise StudioError("Render preflight failed: " + " | ".join(preflight["blockers"]))
     if not shutil.which("node"):
         raise StudioError("Node.js is required to render videos. Install Node.js and restart the Studio.")
     if not (RENDERER_DIR / "node_modules" / "@remotion" / "renderer").is_dir():
@@ -2700,6 +2752,8 @@ def _record_unexpected_failure(job_id: str, future: Future) -> None:
     if error is None:
         return
     current = _get_job(job_id)
+    with JOB_STATE_LOCK:
+        JOB_CANCEL_EVENTS.pop(job_id, None)
     if current and current.get("status") == "cancelled":
         return
     LOGGER.error(
@@ -3057,6 +3111,13 @@ class RequestHandler(BaseHTTPRequestHandler):
             with _connect() as connection:
                 rows = connection.execute("SELECT * FROM projects ORDER BY updated_at DESC").fetchall()
             self._json(200, {"projects": [_project_from_row(row) for row in rows]})
+            return
+        if len(segments) == 4 and segments[:2] == ["api", "projects"] and segments[3] == "preflight":
+            project = get_project(segments[2])
+            if not project:
+                self._error(404, "Project not found.")
+                return
+            self._json(200, _render_preflight(project))
             return
         if path.startswith("/api/projects/"):
             project_id = unquote(path.rsplit("/", 1)[-1])

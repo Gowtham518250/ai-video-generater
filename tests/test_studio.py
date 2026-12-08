@@ -992,6 +992,7 @@ class ProjectPersistenceTests(unittest.TestCase):
         with (
             patch.object(studio, "RENDERER_DIR", renderer_dir),
             patch.object(studio.shutil, "which", return_value="node"),
+            patch.object(studio, "_render_preflight", return_value={"ok": True, "blockers": []}),
             patch.object(studio.RENDER_EXECUTOR, "submit", return_value=completed_future) as submit,
         ):
             render_id = studio._create_render_job(project_id)
