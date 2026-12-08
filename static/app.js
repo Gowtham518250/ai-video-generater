@@ -380,17 +380,100 @@
     }
     speakers.add("Narrator");
     const profiles = project.script.voice_profiles || {};
+    const allSettings = project.script.voice_settings || {};
+    const ranges = {
+      pace: { min: 0.5, max: 2, step: 0.05, value: 1, label: "Pace" },
+      pitch: { min: -0.5, max: 0.5, step: 0.05, value: 0, label: "Pitch" },
+      loudness: { min: 0.1, max: 2.5, step: 0.1, value: 1, label: "Loudness" },
+      temperature: { min: 0.01, max: 1, step: 0.05, value: 0.6, label: "Expressiveness" },
+    };
     for (const speaker of speakers) {
-      const row = node("label", "voice-profile-row");
-      const label = node("span", "field-label", `${speaker} · Sarvam speaker ID`);
+      const row = node("article", "voice-profile-row");
+      const header = node("div", "voice-profile-header");
+      header.append(node("strong", "", speaker));
+      const preview = node("button", "button button-secondary tiny-button voice-preview-button", "▶ Preview");
+      preview.type = "button";
+      preview.dataset.previewVoice = speaker;
+      header.append(preview);
+      const label = node("label", "field-label", "Sarvam speaker ID");
       const input = node("input", "text-input");
       input.type = "text";
       input.maxLength = 80;
       input.value = profiles[speaker] || "";
       input.placeholder = "Leave blank to use the language default";
       input.dataset.voiceSpeaker = speaker;
-      row.append(label, input);
+      row.append(header, label, input);
+      const settings = allSettings[speaker] || {};
+      const grid = node("div", "voice-setting-grid");
+      for (const [key, config] of Object.entries(ranges)) {
+        const fieldWrap = node("label", "voice-setting-field");
+        fieldWrap.append(node("span", "field-hint", config.label));
+        const fieldInput = node("input", "text-input");
+        fieldInput.type = "number";
+        fieldInput.min = String(config.min);
+        fieldInput.max = String(config.max);
+        fieldInput.step = String(config.step);
+        fieldInput.value = settings[key] ?? config.value;
+        fieldInput.dataset.voiceSetting = key;
+        fieldInput.dataset.voiceSettingSpeaker = speaker;
+        fieldWrap.append(fieldInput);
+        grid.append(fieldWrap);
+      }
+      row.append(grid);
       list.append(row);
+    }
+  }
+
+  async function previewCharacterVoice(button) {
+    if (!state.project) throw new Error("Open a project before previewing a voice.");
+    const speaker = button.dataset.previewVoice;
+    const row = button.closest(".voice-profile-row");
+    const speakerInput = $("[data-voice-speaker]", row);
+    const settings = {};
+    $("[data-voice-setting]", row).forEach((input) => {
+      settings[input.dataset.voiceSetting] = Number(input.value);
+    });
+    const lines = state.project.script.scenes.flatMap((scene) => scene.dialogue || []);
+    const matchingLine = lines.find((line) => line.speaker?.toLocaleLowerCase() === speaker.toLocaleLowerCase());
+    const firstScene = state.project.script.scenes[0] || {};
+    const previewText = matchingLine?.text
+      || firstScene.description
+      || firstScene.action
+      || "Hello, this is a voice preview.";
+    button.disabled = true;
+    button.textContent = "Generating…";
+    try {
+      const response = await fetch(
+        `/api/projects/${encodeURIComponent(state.project.id)}/voice-preview`,
+        {
+          method: "POST",
+          headers: {
+            "X-Local-App-Token": token,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            character: speaker,
+            speaker_id: speakerInput?.value?.trim() || "",
+            voice_settings: settings,
+            text: previewText.slice(0, 2500),
+          }),
+        },
+      );
+      if (!response.ok) {
+        let message = `Voice preview failed (${response.status}).`;
+        try { message = (await response.json()).error || message; } catch {}
+        throw new Error(message);
+      }
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const audio = new Audio(url);
+      audio.addEventListener("ended", () => URL.revokeObjectURL(url), { once: true });
+      audio.addEventListener("error", () => URL.revokeObjectURL(url), { once: true });
+      await audio.play();
+      showEditorMessage(`Playing ${speaker} voice preview.`, "success");
+    } finally {
+      button.disabled = false;
+      button.textContent = "▶ Preview";
     }
   }
 
@@ -885,6 +968,12 @@
       const speakerId = input.value.trim();
       if (speakerId) script.voice_profiles[input.dataset.voiceSpeaker] = speakerId;
     });
+    script.voice_settings = {};
+    $("[data-voice-setting]", $("#voice-profiles")).forEach((input) => {
+      const speaker = input.dataset.voiceSettingSpeaker;
+      if (!script.voice_settings[speaker]) script.voice_settings[speaker] = {};
+      script.voice_settings[speaker][input.dataset.voiceSetting] = Number(input.value);
+    });
     script.estimated_duration_seconds = Number(script.scenes.reduce((sum, scene) => sum + scene.duration_seconds, 0).toFixed(2));
     return script;
   }
@@ -1032,6 +1121,15 @@
       }
     });
     $("#project-editor").addEventListener("click", async (event) => {
+      const previewButton = event.target.closest("[data-preview-voice]");
+      if (previewButton) {
+        try {
+          await previewCharacterVoice(previewButton);
+        } catch (error) {
+          showEditorMessage(error.message, "error");
+        }
+        return;
+      }
       const moveButton = event.target.closest("[data-move-scene]");
       if (moveButton) {
         const card = moveButton.closest(".scene-card");
