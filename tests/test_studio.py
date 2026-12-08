@@ -568,6 +568,65 @@ class ProjectPersistenceTests(unittest.TestCase):
         self.assertEqual(project["title"], "Edited Lantern Story")
         self.assertEqual(project["status"], "script_ready")
 
+    def test_reference_profile_and_background_music_survive_script_edits(self):
+        project_id = self.create_project()
+        project = studio.get_project(project_id)
+        script = project["script"]
+        script["reference_profile"] = {
+            "camera_bias": "slow_push",
+            "shot_bias": "balanced",
+            "transition_bias": "cut",
+            "pacing": "medium",
+            "caption_style": "standard",
+            "color_treatment": "cinematic",
+            "effect_density": "low",
+            "confidence": 0.8,
+            "observations": ["Steady documentary framing."],
+        }
+        script["background_music"] = (
+            "studio-audio-assets/" + "a" * 32 + "/background_" + "b" * 32 + ".mp3"
+        )
+        script["background_music_volume"] = 0.14
+        studio._update_project_script(project_id, script)
+
+        replacement = valid_script()
+        replacement["title"] = "Edited with media assets"
+        updated = studio._save_edited_script(project_id, {"script": replacement})
+        self.assertEqual(updated["script"]["reference_profile"]["camera_bias"], "slow_push")
+        self.assertTrue(updated["script"]["background_music"].endswith(".mp3"))
+        self.assertEqual(updated["script"]["background_music_volume"], 0.14)
+
+    def test_render_props_validates_and_returns_background_music(self):
+        project_id = self.create_project()
+        project = studio.get_project(project_id)
+        relative = "studio-audio-assets/" + "a" * 32 + "/background_" + "b" * 32 + ".mp3"
+        script = project["script"]
+        script["background_music"] = relative
+        script["background_music_volume"] = 0.2
+        studio._update_project_script(project_id, script)
+        project = studio.get_project(project_id)
+
+        renderer_dir = Path(self.temporary.name) / "renderer"
+        music_path = renderer_dir / "public" / relative
+        music_path.parent.mkdir(parents=True)
+        music_path.write_bytes(b"ID3test-audio")
+        with patch.object(studio, "RENDERER_DIR", renderer_dir):
+            props = studio._render_props(project)
+        self.assertEqual(props["background_music"], relative)
+        self.assertEqual(props["background_music_volume"], 0.2)
+
+    def test_database_migrates_render_quality_report_column(self):
+        with studio._connect() as connection:
+            columns = {
+                row["name"] for row in connection.execute("PRAGMA table_info(render_jobs)").fetchall()
+            }
+        self.assertIn("qa_report_json", columns)
+        with studio._connect() as connection:
+            row = connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='reference_profiles'"
+            ).fetchone()
+        self.assertIsNotNone(row)
+
     def test_render_requires_approved_script(self):
         project_id = self.create_project()
         renderer_dir = Path(self.temporary.name) / "renderer"
