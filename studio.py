@@ -710,6 +710,18 @@ def validate_script(script: object, language_code: str) -> dict:
                 r"studio-clips/[a-f0-9]{32}/scene_[1-9][0-9]*\.mp4", source_video
             ):
                 raise StudioError(f"Scene {index + 1} has an invalid imported video asset path.")
+        source_audio = scene.get("source_audio")
+        if source_audio is not None:
+            if not isinstance(source_audio, str) or not re.fullmatch(
+                r"studio-scene-audio/[a-f0-9]{32}/scene_[1-9][0-9]*_[a-f0-9]{32}\.(?:mp3|wav)", source_audio
+            ):
+                raise StudioError(f"Scene {index + 1} has an invalid imported audio asset path.")
+        source_audio_volume = scene.get("source_audio_volume", 0.7)
+        if isinstance(source_audio_volume, bool) or not isinstance(source_audio_volume, (int, float)) or not math.isfinite(source_audio_volume) or not 0 <= source_audio_volume <= 1:
+            raise StudioError(f"Scene {index + 1} audio volume must be between 0 and 1.")
+        source_audio_offset = scene.get("source_audio_offset_seconds", 0.0)
+        if isinstance(source_audio_offset, bool) or not isinstance(source_audio_offset, (int, float)) or not math.isfinite(source_audio_offset) or not 0 <= source_audio_offset < float(duration):
+            raise StudioError(f"Scene {index + 1} audio offset must be within the scene duration.")
 
         editing_intent = scene.get("editing_intent", "neutral")
         emotional_tone = scene.get("emotional_tone", "neutral")
@@ -747,7 +759,10 @@ def validate_script(script: object, language_code: str) -> dict:
                 "camera_preference": camera_preference,
                 "transition_preference": transition_preference,
                 "duration_seconds": round(float(duration), 2),
+                "source_audio_volume": round(float(source_audio_volume), 3),
+                "source_audio_offset_seconds": round(float(source_audio_offset), 3),
                 **({"source_video": source_video} if source_video else {}),
+                **({"source_audio": source_audio} if source_audio else {}),
             }
         )
     estimated = script.get("estimated_duration_seconds")
@@ -1642,6 +1657,10 @@ def _render_props(project: dict) -> dict:
             clip_path = (public_root / item["source_video"]).resolve()
             if not clip_path.is_relative_to(public_root) or not clip_path.is_file():
                 raise StudioError(f"Imported video for scene {index + 1} is missing. Re-upload it.")
+        if item.get("source_audio"):
+            audio_path = (public_root / item["source_audio"]).resolve()
+            if not audio_path.is_relative_to(public_root) or not audio_path.is_file():
+                raise StudioError(f"Imported scene audio for scene {index + 1} is missing. Re-upload it.")
         render_scenes.append(item)
     background_music = script.get("background_music")
     background_music_volume = script.get("background_music_volume", 0.16)
