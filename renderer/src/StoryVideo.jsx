@@ -1119,7 +1119,14 @@ function StoryScene({ scene, index, sceneCount, animationStyle, title, audioCues
   );
 }
 
-export function StoryVideo({ title, animation_style, scenes, audio_cues = [] }) {
+export function StoryVideo({
+  title,
+  animation_style,
+  scenes,
+  audio_cues = [],
+  background_music = null,
+  background_music_volume = 0.16,
+}) {
   const { fps } = useVideoConfig();
   let from = 0;
   const content = scenes.map((scene, index) => {
@@ -1141,5 +1148,16 @@ export function StoryVideo({ title, animation_style, scenes, audio_cues = [] }) 
     );
   });
 
-  return <AbsoluteFill style={{ backgroundColor: "#151a25" }}>{content}</AbsoluteFill>;
+  return (
+    <AbsoluteFill style={{ backgroundColor: "#151a25" }}>
+      {content}
+      {background_music ? (
+        <Audio
+          src={staticFile(background_music)}
+          volume={Math.min(1, Math.max(0, Number(background_music_volume) || 0))}
+          loop
+        />
+      ) : null}
+    </AbsoluteFill>
+  );
 }
